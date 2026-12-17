@@ -18,7 +18,7 @@ from PIL import Image, ImageTk, ImageOps, ImageEnhance
 from openpyxl import load_workbook, Workbook
 from playwright.sync_api import sync_playwright
 
-APP_VERSION = "1.0.1"
+APP_VERSION = "1.0.2"
 GITHUB_RAW_URL = "https://raw.githubusercontent.com/imtiazkhandco/HMM-Masar-Verification/main/data_with_pdf_comparison.py"
 LOCAL_SCRIPT_PATH = os.path.join(os.path.expanduser("~"), "MasarHmsVerifier", "data_with_pdf_comparison.py")
 
@@ -1370,13 +1370,13 @@ def merge_saved_verification(records: list[dict]) -> int:
 
 
 # ==============================================================================
-# MAIN GUI APPLICATION (v1.0.1 — SELECTABLE FIELDS + BG PRE-FETCH + AUTO-UPDATE)
+# MAIN GUI APPLICATION (v1.0.2 — DEVELOPED BY IMTIAZ KHAN IT CELL)
 # ==============================================================================
 
 class LiveMasarHmsVerifierApp:
     def __init__(self, root: tk.Tk):
         self.root = root
-        self.root.title(f"Live Masar API Fetcher v{APP_VERSION} (BG Pre-Fetcher • MRZ OCR)")
+        self.root.title(f"Live Masar API Fetcher v{APP_VERSION} — Developed By Imtiaz Khan IT Cell")
         try:
             self.root.state("zoomed")
         except Exception:
@@ -1408,6 +1408,7 @@ class LiveMasarHmsVerifierApp:
         self.pending_hms_sync: dict | None = None
         self._silent_hms_page = None
         self._scan_expanded = False
+        self._notified_update_ver = ""
 
         self.pil_original: Image.Image | None = None
         self.tk_image = None
@@ -1421,6 +1422,7 @@ class LiveMasarHmsVerifierApp:
         self._build_ui()
 
         self.root.after(2000, lambda: self._check_for_updates(manual=False))
+        self._schedule_periodic_update_check()
 
     def _build_ui(self):
         top = tk.Frame(self.root, bg="#1e293b", padx=10, pady=6)
@@ -1714,12 +1716,21 @@ class LiveMasarHmsVerifierApp:
             bg="#2563eb", fg="white", font=("Segoe UI", 8, "bold"), relief="flat", padx=8, pady=4
         ).pack(side="left", padx=2)
 
+        footer = tk.Frame(self.root, bg="#0f172a")
+        footer.pack(fill="x", padx=10, pady=(0, 4))
+
         self.status_lbl = tk.Label(
-            self.root,
+            footer,
             text=f"v{APP_VERSION} Ready — double-click CNIC, Passport, or Name in the top box to select & copy.",
             bg="#0f172a", fg="#93c5fd", anchor="w", font=("Segoe UI", 9)
         )
-        self.status_lbl.pack(fill="x", padx=10, pady=(0, 4))
+        self.status_lbl.pack(side="left", fill="x", expand=True)
+
+        tk.Label(
+            footer,
+            text="Developed By Imtiaz Khan IT Cell",
+            bg="#0f172a", fg="#fbbf24", anchor="e", font=("Segoe UI", 9, "bold")
+        ).pack(side="right", padx=(10, 0))
 
     def _show_toast_banner(self, message: str, bg_color: str = "#065f46"):
         def _popup():
@@ -3048,6 +3059,15 @@ class LiveMasarHmsVerifierApp:
             err_msg = str(err)
             self._set_status(f"Notice: {err_msg}")
 
+    def _schedule_periodic_update_check(self, interval_ms: int = 300000):
+        # Checks GitHub silently every 5 minutes while the app is open
+        self.root.after(interval_ms, self._run_periodic_update_tick)
+
+    def _run_periodic_update_tick(self):
+        if not self.stop_event.is_set():
+            self._check_for_updates(manual=False)
+            self._schedule_periodic_update_check()
+
     def _parse_version_tuple(self, ver_str: str) -> tuple:
         nums = re.findall(r"\d+", ver_str or "")
         return tuple(int(n) for n in nums) if nums else (0,)
@@ -3067,7 +3087,9 @@ class LiveMasarHmsVerifierApp:
                 remote_ver = m.group(1) if m else ""
 
                 if remote_ver and self._parse_version_tuple(remote_ver) > self._parse_version_tuple(APP_VERSION):
-                    self.root.after(0, lambda: self._prompt_install_update(remote_ver, remote_code))
+                    if manual or remote_ver != self._notified_update_ver:
+                        self._notified_update_ver = remote_ver
+                        self.root.after(0, lambda: self._prompt_install_update(remote_ver, remote_code))
                 elif manual:
                     self.root.after(
                         0,
