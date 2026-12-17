@@ -18,7 +18,7 @@ from PIL import Image, ImageTk, ImageOps, ImageEnhance
 from openpyxl import load_workbook, Workbook
 from playwright.sync_api import sync_playwright
 
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.0.1"
 GITHUB_RAW_URL = "https://raw.githubusercontent.com/imtiazkhandco/HMM-Masar-Verification/main/data_with_pdf_comparison.py"
 LOCAL_SCRIPT_PATH = os.path.join(os.path.expanduser("~"), "MasarHmsVerifier", "data_with_pdf_comparison.py")
 
@@ -1370,13 +1370,13 @@ def merge_saved_verification(records: list[dict]) -> int:
 
 
 # ==============================================================================
-# MAIN GUI APPLICATION (SILENT BACKGROUND HMS WORKER + NEXT-RECORD PREFETCH)
+# MAIN GUI APPLICATION (v1.0.1 — SELECTABLE FIELDS + BG PRE-FETCH + AUTO-UPDATE)
 # ==============================================================================
 
 class LiveMasarHmsVerifierApp:
     def __init__(self, root: tk.Tk):
         self.root = root
-        self.root.title("Live Masar API Fetcher (Background Mismatch Pre-Fetcher • MRZ OCR)")
+        self.root.title(f"Live Masar API Fetcher v{APP_VERSION} (BG Pre-Fetcher • MRZ OCR)")
         try:
             self.root.state("zoomed")
         except Exception:
@@ -1555,7 +1555,6 @@ class LiveMasarHmsVerifierApp:
         hsb.pack(side="bottom", fill="x")
         self.tree.pack(side="left", fill="both", expand=True)
         self.tree.bind("<<TreeviewSelect>>", self._on_row_select)
-        self.tree.bind("<Double-Button-1>", lambda e: self._trigger_paste_to_hms())
 
         self.tree.tag_configure("MATCH", background="#064e3b", foreground="#ecfdf5")
         self.tree.tag_configure("MISMATCH", background="#991b1b", foreground="#ffffff")
@@ -1574,18 +1573,34 @@ class LiveMasarHmsVerifierApp:
         )
         self.lbl_card_title.pack(fill="x")
 
-        self.lbl_fields = tk.Label(
+        # Selectable read-only Text widget (supports double-click, drag highlight, Ctrl+C, and right-click Copy)
+        self.txt_fields = tk.Text(
             self.detail_card,
-            text=(
-                "CNIC:             -\n"
-                "CSV / HMS Name:   Surname = -   |   Given = -\n"
-                "Combined Name:    -\n"
-                "Masar Live Name:  -\n"
-                "Passport No:      CSV/HMS = -   |   Masar = -   |   Visa Status: -"
-            ),
-            bg="#0f172a", fg="#f8fafc", font=("Consolas", 10), justify="left", anchor="w"
+            height=5,
+            bg="#0f172a",
+            fg="#f8fafc",
+            font=("Consolas", 10),
+            relief="flat",
+            highlightthickness=0,
+            wrap="none",
+            cursor="xterm",
+            selectbackground="#2563eb",
+            selectforeground="#ffffff",
         )
-        self.lbl_fields.pack(fill="x", pady=(4, 0))
+        self.txt_fields.pack(fill="x", pady=(4, 0))
+        self.txt_fields.insert(
+            "1.0",
+            "CNIC:             -\n"
+            "CSV / HMS Name:   Surname = -   |   Given = -\n"
+            "Combined Name:    -\n"
+            "Masar Live Name:  -\n"
+            "Passport No:      CSV/HMS = -   |   Masar = -   |   Visa Status: -"
+        )
+        self.txt_fields.config(state="disabled")
+
+        self.fields_menu = tk.Menu(self.root, tearoff=0, bg="#1e293b", fg="#f8fafc", font=("Segoe UI", 9))
+        self.fields_menu.add_command(label="Copy Selected", command=lambda: self.txt_fields.event_generate("<<Copy>>"))
+        self.txt_fields.bind("<Button-3>", lambda e: self.fields_menu.tk_popup(e.x_root, e.y_root))
 
         # Editor Bar: Surname, Given Name, Passport No, MRZ, Use Masar, Paste & Save HMS, Sync
         edit_bar = tk.Frame(self.right_pane, bg="#0f172a", padx=6, pady=5, highlightbackground="#475569", highlightthickness=1)
@@ -1701,7 +1716,7 @@ class LiveMasarHmsVerifierApp:
 
         self.status_lbl = tk.Label(
             self.root,
-            text="BG Pre-Fetch enabled: while you review one record, upcoming mismatch records & passport scans are fetched silently in the background.",
+            text=f"v{APP_VERSION} Ready — double-click CNIC, Passport, or Name in the top box to select & copy.",
             bg="#0f172a", fg="#93c5fd", anchor="w", font=("Segoe UI", 9)
         )
         self.status_lbl.pack(fill="x", padx=10, pady=(0, 4))
@@ -2060,7 +2075,10 @@ class LiveMasarHmsVerifierApp:
             f"Masar Live Name:  {rec['masar_name']}\n"
             f"Passport No:      {src_tag} = {shown_pp}   |   Masar = {rec['masar_pp']}   |   Visa Status: {rec.get('masar_visa_status', '-')}"
         )
-        self.lbl_fields.config(text=info_txt, bg=bg_col, fg="#fecaca" if is_err else "#f8fafc")
+        self.txt_fields.config(state="normal", bg=bg_col, fg="#fecaca" if is_err else "#f8fafc")
+        self.txt_fields.delete("1.0", "end")
+        self.txt_fields.insert("1.0", info_txt)
+        self.txt_fields.config(state="disabled")
 
         if rec.get("mrz_parsed") and (rec.get("mrz_given") or rec.get("mrz_surname")):
             self.edit_surname_var.set(rec.get("mrz_surname", ""))
@@ -2454,7 +2472,7 @@ class LiveMasarHmsVerifierApp:
                     }
 
                     const fullCellTxt = appCell.innerText || '';
-                    const ppMatch = fullCellTxt.match(/\\b([A-Z]{1,2}\\d{7,8})\\b/i);
+                    const ppMatch = fullCellTxt.match(/\\b([A-Z]{2}\\d{7}|[A-Z]\\d{7,8})\\b/i);
                     if (ppMatch) passportNo = ppMatch[1].toUpperCase();
                 }
 
