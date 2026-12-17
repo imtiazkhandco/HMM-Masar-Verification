@@ -18,6 +18,10 @@ from PIL import Image, ImageTk, ImageOps, ImageEnhance
 from openpyxl import load_workbook, Workbook
 from playwright.sync_api import sync_playwright
 
+APP_VERSION = "1.0.0"
+GITHUB_RAW_URL = "https://raw.githubusercontent.com/imtiazkhandco/HMM-Masar-Verification/main/data_with_pdf_comparison.py"
+LOCAL_SCRIPT_PATH = os.path.join(os.path.expanduser("~"), "MasarHmsVerifier", "data_with_pdf_comparison.py")
+
 try:
     import pymupdf as fitz
 except Exception:
@@ -1416,6 +1420,8 @@ class LiveMasarHmsVerifierApp:
         self.counts = {"total": 0, "matched": 0, "mismatch": 0, "not_found": 0, "done": 0}
         self._build_ui()
 
+        self.root.after(2000, lambda: self._check_for_updates(manual=False))
+
     def _build_ui(self):
         top = tk.Frame(self.root, bg="#1e293b", padx=10, pady=6)
         top.pack(fill="x", padx=8, pady=(6, 3))
@@ -1468,10 +1474,17 @@ class LiveMasarHmsVerifierApp:
             bg="#0d9488", fg="white", font=("Segoe UI", 9, "bold"), relief="flat", padx=9, pady=5
         ).pack(side="left", padx=3)
 
+        self.update_btn = tk.Button(
+            ctrl, text=f"🔄 Check Update (v{APP_VERSION})", command=lambda: self._check_for_updates(manual=True),
+            bg="#475569", fg="white", font=("Segoe UI", 8, "bold"), relief="flat", padx=8, pady=5
+        )
+        self.update_btn.pack(side="left", padx=3)
+
         strip = tk.Frame(self.root, bg="#0f172a")
         strip.pack(fill="x", padx=8, pady=2)
 
         self.kpi_labels = {}
+
         for key, title, bg_col in [
             ("total", "Total", "#334155"),
             ("matched", "Matched", "#065f46"),
@@ -2092,10 +2105,6 @@ class LiveMasarHmsVerifierApp:
             self._set_status(f"Fetching Record #{rec['idx']} ({rec['cnic']}) now (next mismatches will pre-fetch in background)...")
 
     def _find_next_unfetched_mismatch_idx(self) -> int | None:
-        """
-        Finds the next mismatch/not-found record starting right after `self.current_index`
-        (wrapping around if needed) that has not yet been fetched from HMS.
-        """
         if not self.records:
             return None
         total = len(self.records)
@@ -3020,6 +3029,68 @@ class LiveMasarHmsVerifierApp:
         except Exception as err:
             err_msg = str(err)
             self._set_status(f"Notice: {err_msg}")
+
+    def _parse_version_tuple(self, ver_str: str) -> tuple:
+        nums = re.findall(r"\d+", ver_str or "")
+        return tuple(int(n) for n in nums) if nums else (0,)
+
+    def _check_for_updates(self, manual: bool = False):
+        def _worker():
+            try:
+                import urllib.request
+                req = urllib.request.Request(
+                    f"{GITHUB_RAW_URL}?t={int(time.time())}",
+                    headers={"Cache-Control": "no-cache"}
+                )
+                with urllib.request.urlopen(req, timeout=8) as resp:
+                    remote_code = resp.read().decode("utf-8")
+
+                m = re.search(r'^APP_VERSION\s*=\s*["\']([^"\']+)["\']', remote_code, re.MULTILINE)
+                remote_ver = m.group(1) if m else ""
+
+                if remote_ver and self._parse_version_tuple(remote_ver) > self._parse_version_tuple(APP_VERSION):
+                    self.root.after(0, lambda: self._prompt_install_update(remote_ver, remote_code))
+                elif manual:
+                    self.root.after(
+                        0,
+                        lambda: messagebox.showinfo(
+                            "Up to Date",
+                            f"You are already running the latest version (v{APP_VERSION})."
+                        )
+                    )
+            except Exception as err:
+                if manual:
+                    self.root.after(
+                        0,
+                        lambda e=err: messagebox.showwarning("Update Check Failed", f"Could not reach GitHub:\n{e}")
+                    )
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _prompt_install_update(self, new_ver: str, remote_code: str):
+        self.update_btn.config(text=f"⬆ Update to v{new_ver}", bg="#ea580c")
+        yes = messagebox.askyesno(
+            "New Update Available",
+            f"A new version of Masar HMS Verifier is available!\n\n"
+            f"• Current version: v{APP_VERSION}\n"
+            f"• Latest version:  v{new_ver}\n\n"
+            f"Do you want to download and apply this update now?"
+        )
+        if not yes:
+            return
+
+        try:
+            os.makedirs(os.path.dirname(LOCAL_SCRIPT_PATH), exist_ok=True)
+            with open(LOCAL_SCRIPT_PATH, "w", encoding="utf-8") as f:
+                f.write(remote_code)
+
+            messagebox.showinfo(
+                "Update Installed",
+                f"Updated to v{new_ver} successfully!\n\nPlease close and reopen the app to use the new version."
+            )
+            self.root.destroy()
+        except Exception as err:
+            messagebox.showerror("Update Error", f"Failed to save update:\n{err}")
 
     def _export_report(self, silent=False):
         if not self.records:
