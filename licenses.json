@@ -1,0 +1,14 @@
+{
+  "IMTIAZ-SUPER-2026": { "operator": "Imtiaz Khan (Admin)", "enabled": true, "role": "super" },
+  "SAQIB-2026-001": { "operator": "Saqib", "enabled": true, "role": "operator" },
+  "NOORYASIN-2026-002": { "operator": "NOOR YASIN", "enabled": true, "role": "operator" },
+  "UMERRASHEED-2026-003": { "operator": "UMER RASHEED", "enabled": true, "role": "operator" },
+  "ANILA-2026-004": { "operator": "ANILA BANO", "enabled": true, "role": "operator" },
+  "SHAHID-2026-005": { "operator": "SHAHID", "enabled": true, "role": "operator" },
+  "UMBREEN-2026-006": { "operator": "UMBREEN", "enabled": true, "role": "operator" },
+  "KAMRAN-2026-007": { "operator": "KAMRAN", "enabled": true, "role": "operator" },
+  "AMMARA-2026-008": { "operator": "AMMARA", "enabled": true, "role": "operator" },
+  "SHABBIR-2026-009": { "operator": "SHABBIR", "enabled": true, "role": "operator" },
+  "LIAQAT-2026-010": { "operator": "LIAQAT ALI", "enabled": true, "role": "operator" },
+  "GM-2026-011": { "operator": "GHULAM MUSTAFA", "enabled": true, "role": "operator" }
+}
