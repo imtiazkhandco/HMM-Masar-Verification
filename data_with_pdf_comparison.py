@@ -12,15 +12,23 @@ import time
 import tkinter as tk
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from datetime import datetime
-from tkinter import ttk, filedialog, messagebox
+from tkinter import ttk, filedialog, messagebox, simpledialog
 from urllib.parse import quote
 from PIL import Image, ImageTk, ImageOps, ImageEnhance
 from openpyxl import load_workbook, Workbook
 from playwright.sync_api import sync_playwright
 
-APP_VERSION = "1.0.2"
-GITHUB_RAW_URL = "https://raw.githubusercontent.com/imtiazkhandco/HMM-Masar-Verification/main/data_with_pdf_comparison.py"
-LOCAL_SCRIPT_PATH = os.path.join(os.path.expanduser("~"), "MasarHmsVerifier", "data_with_pdf_comparison.py")
+APP_VERSION = "1.0.3"
+GITHUB_REPO = "imtiazkhandco/HMM-Masar-Verification"
+GITHUB_BRANCH = "main"
+GITHUB_RAW_URL = f"https://raw.githubusercontent.com/{GITHUB_REPO}/{GITHUB_BRANCH}/data_with_pdf_comparison.py"
+LICENSE_FILE_PATH = "licenses.json"
+LICENSE_URL = f"https://raw.githubusercontent.com/{GITHUB_REPO}/{GITHUB_BRANCH}/{LICENSE_FILE_PATH}"
+
+APP_DATA_DIR = os.path.join(os.path.expanduser("~"), "MasarHmsVerifier")
+LOCAL_SCRIPT_PATH = os.path.join(APP_DATA_DIR, "data_with_pdf_comparison.py")
+LOCAL_LICENSE_FILE = os.path.join(APP_DATA_DIR, "license.key")
+LOCAL_ADMIN_TOKEN_FILE = os.path.join(APP_DATA_DIR, "github_admin.token")
 
 try:
     import pymupdf as fitz
@@ -88,6 +96,75 @@ VISA_RE = re.compile(r"\b(New|Draft|Cancelled|Canceled|Issued|Rejected|Pending|A
 GROUP_CODES = {"FSD", "ISB", "KHI", "RYK", "SKT", "LAHORE", "LHR", "MLN"}
 
 _CAPTURED_MASAR_REQ: dict | None = None
+
+
+# ==============================================================================
+# ONLINE LICENSE KEY & SUPER ADMIN VERIFICATION
+# ==============================================================================
+
+def fetch_online_licenses() -> dict:
+    import urllib.request
+    req = urllib.request.Request(
+        f"{LICENSE_URL}?t={int(time.time())}",
+        headers={"Cache-Control": "no-cache"},
+    )
+    with urllib.request.urlopen(req, timeout=8) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def verify_or_prompt_license(root: tk.Tk) -> tuple[bool, str]:
+    saved_key = ""
+    if os.path.isfile(LOCAL_LICENSE_FILE):
+        try:
+            with open(LOCAL_LICENSE_FILE, "r", encoding="utf-8") as f:
+                saved_key = f.read().strip().upper()
+        except Exception:
+            saved_key = ""
+
+    try:
+        licenses = fetch_online_licenses()
+    except Exception as e:
+        if saved_key:
+            return True, "operator"
+        messagebox.showerror("Connection Error", f"Could not verify license key online:\n{e}")
+        return False, ""
+
+    if saved_key:
+        entry = licenses.get(saved_key)
+        if entry and entry.get("enabled") is True:
+            return True, str(entry.get("role", "operator")).lower()
+        messagebox.showerror(
+            "License Disabled",
+            f"Your key ({saved_key}) has been disabled by the administrator.\n\nContact Imtiaz Khan IT Cell."
+        )
+        return False, ""
+
+    for _ in range(3):
+        key = simpledialog.askstring(
+            "Activation Required",
+            "Enter your One-Time Activation Key:\n(Provided by Imtiaz Khan IT Cell)",
+            parent=root,
+        )
+        if key is None:
+            return False, ""
+        key = key.strip().upper()
+        entry = licenses.get(key)
+        if entry and entry.get("enabled") is True:
+            os.makedirs(os.path.dirname(LOCAL_LICENSE_FILE), exist_ok=True)
+            with open(LOCAL_LICENSE_FILE, "w", encoding="utf-8") as f:
+                f.write(key)
+            role = str(entry.get("role", "operator")).lower()
+            messagebox.showinfo(
+                "Activated",
+                f"Welcome {entry.get('operator', '')}!\n"
+                f"Role: {'SUPER ADMIN' if role == 'super' else 'Operator'}\nLicense activated successfully."
+            )
+            return True, role
+        messagebox.showwarning(
+            "Invalid or Disabled Key",
+            f"Key '{key}' is invalid or currently disabled.\nPlease try again or contact IT Cell."
+        )
+    return False, ""
 
 
 def clean_passport(val: str) -> str:
@@ -1370,12 +1447,157 @@ def merge_saved_verification(records: list[dict]) -> int:
 
 
 # ==============================================================================
-# MAIN GUI APPLICATION (v1.0.2 — DEVELOPED BY IMTIAZ KHAN IT CELL)
+# SUPER ADMIN — ONLINE LICENSE KEY MANAGER GUI (GITHUB SYNC)
+# ==============================================================================
+
+class AdminLicenseManagerWindow:
+    def __init__(self, parent: tk.Tk):
+        self.win = tk.Toplevel(parent)
+        self.win.title("Super Admin — License Key Manager (Imtiaz Khan IT Cell)")
+        self.win.geometry("680x480")
+        self.win.configure(bg="#0f172a")
+        self.licenses: dict = {}
+        self._build_ui()
+        self._load_keys()
+
+    def _build_ui(self):
+        tk.Label(
+            self.win, text="Online License Key Manager (GitHub Sync)",
+            bg="#0f172a", fg="#fbbf24", font=("Segoe UI", 12, "bold")
+        ).pack(anchor="w", padx=14, pady=(12, 6))
+
+        cols = ("Key", "Operator", "Role", "Status")
+        self.tree = ttk.Treeview(self.win, columns=cols, show="headings", height=11)
+        for c, w in [("Key", 190), ("Operator", 220), ("Role", 100), ("Status", 110)]:
+            self.tree.heading(c, text=c)
+            self.tree.column(c, width=w, anchor="center" if c != "Operator" else "w")
+        self.tree.pack(fill="both", expand=True, padx=14, pady=6)
+        self.tree.tag_configure("ON", background="#064e3b", foreground="#ecfdf5")
+        self.tree.tag_configure("OFF", background="#7f1d1d", foreground="#fee2e2")
+
+        btns = tk.Frame(self.win, bg="#0f172a")
+        btns.pack(fill="x", padx=14, pady=6)
+        tk.Button(btns, text="✔ Enable Key", command=lambda: self._set_selected(True), bg="#059669", fg="white", font=("Segoe UI", 9, "bold"), relief="flat", padx=10, pady=5).pack(side="left", padx=3)
+        tk.Button(btns, text="✖ Disable Key", command=lambda: self._set_selected(False), bg="#dc2626", fg="white", font=("Segoe UI", 9, "bold"), relief="flat", padx=10, pady=5).pack(side="left", padx=3)
+        tk.Button(btns, text="➕ Add Key", command=self._add_key, bg="#2563eb", fg="white", font=("Segoe UI", 9, "bold"), relief="flat", padx=10, pady=5).pack(side="left", padx=3)
+        tk.Button(btns, text="🗑 Delete Key", command=self._delete_key, bg="#475569", fg="white", font=("Segoe UI", 9, "bold"), relief="flat", padx=10, pady=5).pack(side="left", padx=3)
+        tk.Button(btns, text="☁ Save to GitHub", command=self._save_to_github, bg="#d97706", fg="white", font=("Segoe UI", 9, "bold"), relief="flat", padx=12, pady=5).pack(side="right", padx=3)
+
+        self.status_lbl = tk.Label(self.win, text="Loading licenses.json from GitHub...", bg="#0f172a", fg="#93c5fd", font=("Segoe UI", 9))
+        self.status_lbl.pack(anchor="w", padx=14, pady=(0, 10))
+
+    def _load_keys(self):
+        try:
+            self.licenses = fetch_online_licenses()
+            self._refresh_tree()
+            self.status_lbl.config(text=f"Loaded {len(self.licenses)} keys from GitHub.")
+        except Exception as e:
+            messagebox.showerror("Load Error", f"Could not load licenses.json:\n{e}", parent=self.win)
+
+    def _refresh_tree(self):
+        self.tree.delete(*self.tree.get_children())
+        for k, v in sorted(self.licenses.items()):
+            enabled = bool(v.get("enabled"))
+            self.tree.insert(
+                "", "end", iid=k,
+                values=(k, v.get("operator", ""), v.get("role", "operator"), "ENABLED" if enabled else "DISABLED"),
+                tags=("ON" if enabled else "OFF",),
+            )
+
+    def _set_selected(self, enabled: bool):
+        sel = self.tree.selection()
+        if not sel:
+            return
+        k = sel[0]
+        self.licenses[k]["enabled"] = enabled
+        self._refresh_tree()
+        self.tree.selection_set(k)
+        self.status_lbl.config(text=f"'{k}' set to {'ENABLED' if enabled else 'DISABLED'} — click '☁ Save to GitHub' to apply.")
+
+    def _add_key(self):
+        new_k = simpledialog.askstring("Add Key", "New Key (e.g., ZAIN-2026-012):", parent=self.win)
+        if not new_k:
+            return
+        new_k = new_k.strip().upper()
+        op_name = simpledialog.askstring("Operator Name", f"Operator name for {new_k}:", parent=self.win) or new_k
+        self.licenses[new_k] = {"operator": op_name.strip(), "enabled": True, "role": "operator"}
+        self._refresh_tree()
+        self.status_lbl.config(text=f"Added '{new_k}' — click '☁ Save to GitHub' to publish.")
+
+    def _delete_key(self):
+        sel = self.tree.selection()
+        if not sel:
+            return
+        k = sel[0]
+        if self.licenses.get(k, {}).get("role") == "super":
+            messagebox.showwarning("Protected", "Cannot delete a Super Admin key.", parent=self.win)
+            return
+        if messagebox.askyesno("Confirm Delete", f"Delete key '{k}'?", parent=self.win):
+            self.licenses.pop(k, None)
+            self._refresh_tree()
+            self.status_lbl.config(text=f"Deleted '{k}' — click '☁ Save to GitHub' to apply.")
+
+    def _get_or_prompt_token(self) -> str:
+        if os.path.isfile(LOCAL_ADMIN_TOKEN_FILE):
+            with open(LOCAL_ADMIN_TOKEN_FILE, "r", encoding="utf-8") as f:
+                tok = f.read().strip()
+            if tok:
+                return tok
+        tok = simpledialog.askstring(
+            "GitHub Token Required",
+            "Paste your GitHub Personal Access Token (ghp_...)\n(Saved locally on this admin PC only):",
+            show="*",
+            parent=self.win,
+        )
+        if not tok:
+            return ""
+        os.makedirs(os.path.dirname(LOCAL_ADMIN_TOKEN_FILE), exist_ok=True)
+        with open(LOCAL_ADMIN_TOKEN_FILE, "w", encoding="utf-8") as f:
+            f.write(tok.strip())
+        return tok.strip()
+
+    def _save_to_github(self):
+        token = self._get_or_prompt_token()
+        if not token:
+            return
+        import urllib.request
+        api_url = f"https://api.github.com/repos/{GITHUB_REPO}/contents/{LICENSE_FILE_PATH}"
+        headers = {
+            "Authorization": f"token {token}",
+            "Accept": "application/vnd.github+json",
+            "Content-Type": "application/json",
+        }
+        try:
+            get_req = urllib.request.Request(f"{api_url}?ref={GITHUB_BRANCH}", headers=headers)
+            with urllib.request.urlopen(get_req, timeout=10) as resp:
+                sha = json.loads(resp.read().decode("utf-8"))["sha"]
+
+            content_b64 = base64.b64encode(json.dumps(self.licenses, indent=2).encode("utf-8")).decode("ascii")
+            payload = json.dumps({
+                "message": f"Update licenses.json via Admin GUI ({datetime.now().strftime('%Y-%m-%d %H:%M')})",
+                "content": content_b64,
+                "sha": sha,
+                "branch": GITHUB_BRANCH,
+            }).encode("utf-8")
+
+            put_req = urllib.request.Request(api_url, data=payload, headers=headers, method="PUT")
+            with urllib.request.urlopen(put_req, timeout=10):
+                pass
+
+            self.status_lbl.config(text="✔ Saved live to GitHub! Changes take effect immediately.")
+            messagebox.showinfo("Saved", "licenses.json updated on GitHub successfully!", parent=self.win)
+        except Exception as e:
+            messagebox.showerror("GitHub Save Error", f"Failed to push update to GitHub:\n{e}", parent=self.win)
+
+
+# ==============================================================================
+# MAIN GUI APPLICATION (v1.0.3 — DEVELOPED BY IMTIAZ KHAN IT CELL)
 # ==============================================================================
 
 class LiveMasarHmsVerifierApp:
-    def __init__(self, root: tk.Tk):
+    def __init__(self, root: tk.Tk, user_role: str = "operator"):
         self.root = root
+        self.user_role = user_role
         self.root.title(f"Live Masar API Fetcher v{APP_VERSION} — Developed By Imtiaz Khan IT Cell")
         try:
             self.root.state("zoomed")
@@ -1481,6 +1703,12 @@ class LiveMasarHmsVerifierApp:
             bg="#475569", fg="white", font=("Segoe UI", 8, "bold"), relief="flat", padx=8, pady=5
         )
         self.update_btn.pack(side="left", padx=3)
+
+        if self.user_role == "super":
+            tk.Button(
+                ctrl, text="🔑 Keys", command=lambda: AdminLicenseManagerWindow(self.root),
+                bg="#b45309", fg="white", font=("Segoe UI", 8, "bold"), relief="flat", padx=8, pady=5
+            ).pack(side="left", padx=3)
 
         strip = tk.Frame(self.root, bg="#0f172a")
         strip.pack(fill="x", padx=8, pady=2)
@@ -3060,13 +3288,35 @@ class LiveMasarHmsVerifierApp:
             self._set_status(f"Notice: {err_msg}")
 
     def _schedule_periodic_update_check(self, interval_ms: int = 300000):
-        # Checks GitHub silently every 5 minutes while the app is open
+        # Checks GitHub silently every 5 minutes for updates & license status
         self.root.after(interval_ms, self._run_periodic_update_tick)
 
     def _run_periodic_update_tick(self):
         if not self.stop_event.is_set():
             self._check_for_updates(manual=False)
+            self._check_license_still_enabled()
             self._schedule_periodic_update_check()
+
+    def _check_license_still_enabled(self):
+        def _chk():
+            try:
+                if not os.path.isfile(LOCAL_LICENSE_FILE):
+                    return
+                with open(LOCAL_LICENSE_FILE, "r", encoding="utf-8") as f:
+                    saved_key = f.read().strip().upper()
+                licenses = fetch_online_licenses()
+                entry = licenses.get(saved_key)
+                if not entry or entry.get("enabled") is not True:
+                    self.root.after(0, lambda: (
+                        messagebox.showerror(
+                            "Access Revoked",
+                            f"Your key ({saved_key}) has been disabled by the administrator.\n\nContact Imtiaz Khan IT Cell."
+                        ),
+                        self.root.destroy(),
+                    ))
+            except Exception:
+                pass
+        threading.Thread(target=_chk, daemon=True).start()
 
     def _parse_version_tuple(self, ver_str: str) -> tuple:
         nums = re.findall(r"\d+", ver_str or "")
@@ -3171,5 +3421,11 @@ class LiveMasarHmsVerifierApp:
 if __name__ == "__main__":
     multiprocessing.freeze_support()
     root = tk.Tk()
-    app = LiveMasarHmsVerifierApp(root)
+    root.withdraw()
+    allowed, role = verify_or_prompt_license(root)
+    if not allowed:
+        root.destroy()
+        raise SystemExit(0)
+    root.deiconify()
+    app = LiveMasarHmsVerifierApp(root, user_role=role)
     root.mainloop()
