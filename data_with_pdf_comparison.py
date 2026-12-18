@@ -21,7 +21,7 @@ from PIL import Image, ImageTk, ImageOps, ImageEnhance
 from openpyxl import load_workbook, Workbook
 from playwright.sync_api import sync_playwright
 
-APP_VERSION = "1.0.6"
+APP_VERSION = "1.0.7"
 GITHUB_REPO = "imtiazkhandco/HMM-Masar-Verification"
 GITHUB_BRANCH = "main"
 GITHUB_RAW_URL = f"https://raw.githubusercontent.com/{GITHUB_REPO}/{GITHUB_BRANCH}/data_with_pdf_comparison.py"
@@ -32,6 +32,7 @@ APP_DATA_DIR = os.path.join(os.path.expanduser("~"), "MasarHmsVerifier")
 LOCAL_SCRIPT_PATH = os.path.join(APP_DATA_DIR, "data_with_pdf_comparison.py")
 LOCAL_LICENSE_FILE = os.path.join(APP_DATA_DIR, "license.key")
 LOCAL_ADMIN_TOKEN_FILE = os.path.join(APP_DATA_DIR, "github_admin.token")
+LAST_PATHS_FILE = os.path.join(APP_DATA_DIR, "last_paths.json")
 
 try:
     import pymupdf as fitz
@@ -121,7 +122,7 @@ def _open_url_safe(req_or_url, timeout: int = 10):
 
 
 # ==============================================================================
-# ONLINE LICENSE KEY & SUPER ADMIN VERIFICATION
+# ONLINE LICENSE KEY, SUPER ADMIN & LAST-USED PATHS
 # ==============================================================================
 
 def fetch_online_licenses() -> dict:
@@ -182,6 +183,30 @@ def verify_or_prompt_license(root: tk.Tk) -> tuple[bool, str]:
             f"Key '{key}' is invalid or currently disabled.\nPlease try again or contact IT Cell."
         )
     return False, ""
+
+
+def load_last_paths() -> dict:
+    if os.path.isfile(LAST_PATHS_FILE):
+        try:
+            with open(LAST_PATHS_FILE, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            pass
+    return {"masar_path": "", "cnic_path": ""}
+
+
+def save_last_paths(masar_path: str = "", cnic_path: str = ""):
+    data = load_last_paths()
+    if masar_path:
+        data["masar_path"] = masar_path
+    if cnic_path:
+        data["cnic_path"] = cnic_path
+    try:
+        os.makedirs(APP_DATA_DIR, exist_ok=True)
+        with open(LAST_PATHS_FILE, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2)
+    except Exception:
+        pass
 
 
 def clean_passport(val: str) -> str:
@@ -300,7 +325,6 @@ def _parse_mrz_text_lines(raw_text: str) -> tuple[str, str, str]:
     lines = [re.sub(r"\s+", "", ln.upper()).replace("«", "<<").replace("‹", "<") for ln in raw_text.splitlines() if ln.strip()]
 
     for ln in lines:
-        # Match 2 letters + 7 digits (or 1 letter + 7-8 digits), followed by 1 check digit before PAK
         m_pp = re.search(r"\b([A-Z]{2}\d{7}|[A-Z]\d{7,8})\d<*PAK", ln)
         if m_pp:
             passport_no = clean_passport(m_pp.group(1))
@@ -1615,7 +1639,7 @@ class AdminLicenseManagerWindow:
 
 
 # ==============================================================================
-# MAIN GUI APPLICATION (v1.0.6 — SSL FALLBACK + 2-ROW TOOLBAR + AUDIT EXPORT)
+# MAIN GUI APPLICATION (v1.0.7 — AUTO-LOAD PREVIOUS FILES + SSL FALLBACK)
 # ==============================================================================
 
 class LiveMasarHmsVerifierApp:
@@ -1671,8 +1695,33 @@ class LiveMasarHmsVerifierApp:
         self.counts = {"total": 0, "matched": 0, "mismatch": 0, "not_found": 0, "done": 0}
         self._build_ui()
 
+        self.root.after(400, self._autoload_last_files)
         self.root.after(2000, lambda: self._check_for_updates(manual=False))
         self._schedule_periodic_update_check()
+
+    def _autoload_last_files(self):
+        saved = load_last_paths()
+        masar_p = saved.get("masar_path", "")
+        cnic_p = saved.get("cnic_path", "")
+
+        if cnic_p and os.path.isfile(cnic_p):
+            try:
+                self.records = load_cnic_records(cnic_p)
+                self.cnic_csv_path.set(cnic_p)
+                if self.auto_resume.get():
+                    merge_saved_verification(self.records)
+                self._recalc_counts()
+                self._rebuild_tree()
+                if self.records:
+                    self.current_index = 0
+                    self._show_record_details(self.records[0])
+                self._set_status(f"Auto-loaded previous CNIC file: {os.path.basename(cnic_p)}")
+            except Exception:
+                pass
+
+        if masar_p and os.path.isfile(masar_p):
+            self._set_status(f"Auto-loading previous Masar file: {os.path.basename(masar_p)}...")
+            threading.Thread(target=lambda: self._safe_load_local(masar_p), daemon=True).start()
 
     def _build_ui(self):
         top = tk.Frame(self.root, bg="#1e293b", padx=10, pady=6)
@@ -2145,6 +2194,7 @@ class LiveMasarHmsVerifierApp:
         self.by_passport = parsed
         if file_path:
             self.masar_local_path = file_path
+            save_last_paths(masar_path=file_path)
         self.masar_source_label.set(f"{source_desc} ({len(parsed):,} records)")
 
         if self.records:
@@ -2181,6 +2231,7 @@ class LiveMasarHmsVerifierApp:
         try:
             self.records = load_cnic_records(path)
             self.cnic_csv_path.set(path)
+            save_last_paths(cnic_path=path)
 
             if self.auto_resume.get():
                 merge_saved_verification(self.records)
