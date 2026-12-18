@@ -2,71 +2,86 @@
   "IMTIAZ-SUPER-2026": {
     "operator": "Imtiaz Khan (Admin)",
     "enabled": true,
-    "role": "super"
+    "role": "super",
+    "allow_after_hours": true
   },
   "SAQIB-2026-001": {
     "operator": "Saqib",
     "enabled": true,
-    "role": "operator"
+    "role": "operator",
+    "allow_after_hours": true
   },
   "NOORYASIN-2026-002": {
     "operator": "NOOR YASIN",
     "enabled": true,
-    "role": "operator"
+    "role": "operator",
+    "allow_after_hours": true
   },
   "UMERRASHEED-2026-003": {
     "operator": "UMER RASHEED",
     "enabled": true,
-    "role": "operator"
+    "role": "operator",
+    "allow_after_hours": true
   },
   "ANILA-2026-004": {
     "operator": "ANILA BANO",
     "enabled": true,
-    "role": "operator"
+    "role": "operator",
+    "allow_after_hours": true
   },
   "SHAHID-2026-005": {
     "operator": "SHAHID",
     "enabled": true,
-    "role": "operator"
+    "role": "operator",
+    "allow_after_hours": true
   },
   "UMBREEN-2026-006": {
     "operator": "UMBREEN",
     "enabled": true,
-    "role": "operator"
+    "role": "operator",
+    "allow_after_hours": true
   },
   "KAMRAN-2026-007": {
     "operator": "KAMRAN",
     "enabled": true,
-    "role": "operator"
+    "role": "operator",
+    "allow_after_hours": true
   },
   "AMMARA-2026-008": {
     "operator": "AMMARA",
     "enabled": true,
-    "role": "operator"
+    "role": "operator",
+    "allow_after_hours": true
   },
   "SHABBIR-2026-009": {
     "operator": "SHABBIR",
     "enabled": true,
-    "role": "operator"
+    "role": "operator",
+    "allow_after_hours": true
   },
   "LIAQAT-2026-010": {
     "operator": "LIAQAT ALI",
     "enabled": true,
-    "role": "operator"
+    "role": "operator",
+    "start_hour": "08:00",
+    "end_hour": "16:00"
   },
   "GM-2026-011": {
     "operator": "GHULAM MUSTAFA",
     "enabled": true,
-    "role": "operator"
+    "role": "operator",
+    "allow_after_hours": true
   },
   "ZAHID-2026-010": {
     "operator": "ZAHID HUSSAIN",
     "enabled": true,
-    "role": "operator"
+    "role": "operator",
+    "allow_after_hours": true
   },
   "ASIF-2026-011": {
     "operator": "ASIF CHANDIO",
     "enabled": true,
-    "role": "operator"
+    "role": "operator",
+    "allow_after_hours": true
   }
 }
