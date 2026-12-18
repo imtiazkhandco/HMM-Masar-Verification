@@ -5,11 +5,14 @@ import json
 import multiprocessing
 import os
 import re
+import ssl
 import subprocess
 import tempfile
 import threading
 import time
 import tkinter as tk
+import urllib.error
+import urllib.request
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from datetime import datetime
 from tkinter import ttk, filedialog, messagebox, simpledialog
@@ -18,7 +21,7 @@ from PIL import Image, ImageTk, ImageOps, ImageEnhance
 from openpyxl import load_workbook, Workbook
 from playwright.sync_api import sync_playwright
 
-APP_VERSION = "1.0.5"
+APP_VERSION = "1.0.6"
 GITHUB_REPO = "imtiazkhandco/HMM-Masar-Verification"
 GITHUB_BRANCH = "main"
 GITHUB_RAW_URL = f"https://raw.githubusercontent.com/{GITHUB_REPO}/{GITHUB_BRANCH}/data_with_pdf_comparison.py"
@@ -99,16 +102,30 @@ _CAPTURED_MASAR_REQ: dict | None = None
 
 
 # ==============================================================================
+# SSL-SAFE URL HELPER (FALLBACK FOR MISSING LOCAL ISSUER CERTS)
+# ==============================================================================
+
+def _open_url_safe(req_or_url, timeout: int = 10):
+    """Opens a URL or urllib Request, falling back to an unverified SSL context if local certs fail."""
+    if isinstance(req_or_url, str):
+        req = urllib.request.Request(req_or_url, headers={"Cache-Control": "no-cache"})
+    else:
+        req = req_or_url
+    try:
+        return urllib.request.urlopen(req, timeout=timeout)
+    except urllib.error.URLError as e:
+        if "CERTIFICATE_VERIFY_FAILED" in str(e):
+            ctx = ssl._create_unverified_context()
+            return urllib.request.urlopen(req, timeout=timeout, context=ctx)
+        raise
+
+
+# ==============================================================================
 # ONLINE LICENSE KEY & SUPER ADMIN VERIFICATION
 # ==============================================================================
 
 def fetch_online_licenses() -> dict:
-    import urllib.request
-    req = urllib.request.Request(
-        f"{LICENSE_URL}?t={int(time.time())}",
-        headers={"Cache-Control": "no-cache"},
-    )
-    with urllib.request.urlopen(req, timeout=8) as resp:
+    with _open_url_safe(f"{LICENSE_URL}?t={int(time.time())}", timeout=8) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
 
@@ -1568,7 +1585,6 @@ class AdminLicenseManagerWindow:
         token = self._get_or_prompt_token()
         if not token:
             return
-        import urllib.request
         api_url = f"https://api.github.com/repos/{GITHUB_REPO}/contents/{LICENSE_FILE_PATH}"
         headers = {
             "Authorization": f"token {token}",
@@ -1577,7 +1593,7 @@ class AdminLicenseManagerWindow:
         }
         try:
             get_req = urllib.request.Request(f"{api_url}?ref={GITHUB_BRANCH}", headers=headers)
-            with urllib.request.urlopen(get_req, timeout=10) as resp:
+            with _open_url_safe(get_req, timeout=10) as resp:
                 sha = json.loads(resp.read().decode("utf-8"))["sha"]
 
             content_b64 = base64.b64encode(json.dumps(self.licenses, indent=2).encode("utf-8")).decode("ascii")
@@ -1589,7 +1605,7 @@ class AdminLicenseManagerWindow:
             }).encode("utf-8")
 
             put_req = urllib.request.Request(api_url, data=payload, headers=headers, method="PUT")
-            with urllib.request.urlopen(put_req, timeout=10):
+            with _open_url_safe(put_req, timeout=10):
                 pass
 
             self.status_lbl.config(text="✔ Saved live to GitHub! Changes take effect immediately.")
@@ -1599,7 +1615,7 @@ class AdminLicenseManagerWindow:
 
 
 # ==============================================================================
-# MAIN GUI APPLICATION (v1.0.5 — 2-ROW TOOLBAR + AUTO AUDIT REPORT EXPORT)
+# MAIN GUI APPLICATION (v1.0.6 — SSL FALLBACK + 2-ROW TOOLBAR + AUDIT EXPORT)
 # ==============================================================================
 
 class LiveMasarHmsVerifierApp:
@@ -3463,12 +3479,7 @@ class LiveMasarHmsVerifierApp:
     def _check_for_updates(self, manual: bool = False):
         def _worker():
             try:
-                import urllib.request
-                req = urllib.request.Request(
-                    f"{GITHUB_RAW_URL}?t={int(time.time())}",
-                    headers={"Cache-Control": "no-cache"}
-                )
-                with urllib.request.urlopen(req, timeout=8) as resp:
+                with _open_url_safe(f"{GITHUB_RAW_URL}?t={int(time.time())}", timeout=8) as resp:
                     remote_code = resp.read().decode("utf-8")
 
                 m = re.search(r'^APP_VERSION\s*=\s*["\']([^"\']+)["\']', remote_code, re.MULTILINE)
