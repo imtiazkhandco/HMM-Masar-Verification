@@ -21,7 +21,7 @@ from PIL import Image, ImageTk, ImageOps, ImageEnhance
 from openpyxl import load_workbook, Workbook
 from playwright.sync_api import sync_playwright
 
-APP_VERSION = "1.0.7"
+APP_VERSION = "1.0.8"
 GITHUB_REPO = "imtiazkhandco/HMM-Masar-Verification"
 GITHUB_BRANCH = "main"
 GITHUB_RAW_URL = f"https://raw.githubusercontent.com/{GITHUB_REPO}/{GITHUB_BRANCH}/data_with_pdf_comparison.py"
@@ -122,12 +122,42 @@ def _open_url_safe(req_or_url, timeout: int = 10):
 
 
 # ==============================================================================
-# ONLINE LICENSE KEY, SUPER ADMIN & LAST-USED PATHS
+# ONLINE LICENSE KEY, OFFICE HOURS, SUPER ADMIN & LAST-USED PATHS
 # ==============================================================================
 
 def fetch_online_licenses() -> dict:
     with _open_url_safe(f"{LICENSE_URL}?t={int(time.time())}", timeout=8) as resp:
         return json.loads(resp.read().decode("utf-8"))
+
+
+def is_within_allowed_hours(entry: dict) -> tuple[bool, str]:
+    """
+    Returns (allowed, message). Super admins and keys with allow_after_hours=True bypass the time window.
+    """
+    if str(entry.get("role", "operator")).lower() == "super":
+        return True, ""
+    if entry.get("allow_after_hours") is True:
+        return True, ""
+
+    start_str = str(entry.get("start_hour", "08:00")).strip()
+    end_str = str(entry.get("end_hour", "16:00")).strip()
+    try:
+        sh, sm = (int(x) for x in start_str.split(":"))
+        eh, em = (int(x) for x in end_str.split(":"))
+        now = datetime.now()
+        now_mins = now.hour * 60 + now.minute
+        start_mins = sh * 60 + sm
+        end_mins = eh * 60 + em
+        if start_mins <= now_mins < end_mins:
+            return True, ""
+        return False, (
+            f"Not Office Timing.\n\n"
+            f"Your allowed working hours are {start_str} to {end_str}.\n"
+            f"Current system time: {now.strftime('%I:%M %p')}.\n\n"
+            f"Please contact Imtiaz Khan IT Cell if you need after-hours permission."
+        )
+    except Exception:
+        return True, ""
 
 
 def verify_or_prompt_license(root: tk.Tk) -> tuple[bool, str]:
@@ -150,6 +180,10 @@ def verify_or_prompt_license(root: tk.Tk) -> tuple[bool, str]:
     if saved_key:
         entry = licenses.get(saved_key)
         if entry and entry.get("enabled") is True:
+            time_ok, time_msg = is_within_allowed_hours(entry)
+            if not time_ok:
+                messagebox.showwarning("Not Office Timing", time_msg, parent=root)
+                return False, ""
             return True, str(entry.get("role", "operator")).lower()
         messagebox.showerror(
             "License Disabled",
@@ -168,6 +202,10 @@ def verify_or_prompt_license(root: tk.Tk) -> tuple[bool, str]:
         key = key.strip().upper()
         entry = licenses.get(key)
         if entry and entry.get("enabled") is True:
+            time_ok, time_msg = is_within_allowed_hours(entry)
+            if not time_ok:
+                messagebox.showwarning("Not Office Timing", time_msg, parent=root)
+                return False, ""
             os.makedirs(os.path.dirname(LOCAL_LICENSE_FILE), exist_ok=True)
             with open(LOCAL_LICENSE_FILE, "w", encoding="utf-8") as f:
                 f.write(key)
@@ -1496,14 +1534,14 @@ def merge_saved_verification(records: list[dict]) -> int:
 
 
 # ==============================================================================
-# SUPER ADMIN — ONLINE LICENSE KEY MANAGER GUI (GITHUB SYNC)
+# SUPER ADMIN — ONLINE LICENSE KEY MANAGER GUI (GITHUB SYNC + OFFICE HOURS)
 # ==============================================================================
 
 class AdminLicenseManagerWindow:
     def __init__(self, parent: tk.Tk):
         self.win = tk.Toplevel(parent)
         self.win.title("Super Admin — License Key Manager (Imtiaz Khan IT Cell)")
-        self.win.geometry("680x480")
+        self.win.geometry("760x500")
         self.win.configure(bg="#0f172a")
         self.licenses: dict = {}
         self._build_ui()
@@ -1515,9 +1553,9 @@ class AdminLicenseManagerWindow:
             bg="#0f172a", fg="#fbbf24", font=("Segoe UI", 12, "bold")
         ).pack(anchor="w", padx=14, pady=(12, 6))
 
-        cols = ("Key", "Operator", "Role", "Status")
+        cols = ("Key", "Operator", "Role", "Status", "Hours", "After Hours")
         self.tree = ttk.Treeview(self.win, columns=cols, show="headings", height=11)
-        for c, w in [("Key", 190), ("Operator", 220), ("Role", 100), ("Status", 110)]:
+        for c, w in [("Key", 160), ("Operator", 160), ("Role", 75), ("Status", 85), ("Hours", 95), ("After Hours", 90)]:
             self.tree.heading(c, text=c)
             self.tree.column(c, width=w, anchor="center" if c != "Operator" else "w")
         self.tree.pack(fill="both", expand=True, padx=14, pady=6)
@@ -1526,11 +1564,13 @@ class AdminLicenseManagerWindow:
 
         btns = tk.Frame(self.win, bg="#0f172a")
         btns.pack(fill="x", padx=14, pady=6)
-        tk.Button(btns, text="✔ Enable Key", command=lambda: self._set_selected(True), bg="#059669", fg="white", font=("Segoe UI", 9, "bold"), relief="flat", padx=10, pady=5).pack(side="left", padx=3)
-        tk.Button(btns, text="✖ Disable Key", command=lambda: self._set_selected(False), bg="#dc2626", fg="white", font=("Segoe UI", 9, "bold"), relief="flat", padx=10, pady=5).pack(side="left", padx=3)
-        tk.Button(btns, text="➕ Add Key", command=self._add_key, bg="#2563eb", fg="white", font=("Segoe UI", 9, "bold"), relief="flat", padx=10, pady=5).pack(side="left", padx=3)
-        tk.Button(btns, text="🗑 Delete Key", command=self._delete_key, bg="#475569", fg="white", font=("Segoe UI", 9, "bold"), relief="flat", padx=10, pady=5).pack(side="left", padx=3)
-        tk.Button(btns, text="☁ Save to GitHub", command=self._save_to_github, bg="#d97706", fg="white", font=("Segoe UI", 9, "bold"), relief="flat", padx=12, pady=5).pack(side="right", padx=3)
+        tk.Button(btns, text="✔ Enable Key", command=lambda: self._set_selected(True), bg="#059669", fg="white", font=("Segoe UI", 8, "bold"), relief="flat", padx=8, pady=5).pack(side="left", padx=2)
+        tk.Button(btns, text="✖ Disable Key", command=lambda: self._set_selected(False), bg="#dc2626", fg="white", font=("Segoe UI", 8, "bold"), relief="flat", padx=8, pady=5).pack(side="left", padx=2)
+        tk.Button(btns, text="🕒 Set Hours", command=self._set_hours, bg="#0284c7", fg="white", font=("Segoe UI", 8, "bold"), relief="flat", padx=8, pady=5).pack(side="left", padx=2)
+        tk.Button(btns, text="🌙 Toggle After-Hours", command=self._toggle_after_hours, bg="#7c3aed", fg="white", font=("Segoe UI", 8, "bold"), relief="flat", padx=8, pady=5).pack(side="left", padx=2)
+        tk.Button(btns, text="➕ Add Key", command=self._add_key, bg="#2563eb", fg="white", font=("Segoe UI", 8, "bold"), relief="flat", padx=8, pady=5).pack(side="left", padx=2)
+        tk.Button(btns, text="🗑 Delete Key", command=self._delete_key, bg="#475569", fg="white", font=("Segoe UI", 8, "bold"), relief="flat", padx=8, pady=5).pack(side="left", padx=2)
+        tk.Button(btns, text="☁ Save to GitHub", command=self._save_to_github, bg="#d97706", fg="white", font=("Segoe UI", 8, "bold"), relief="flat", padx=10, pady=5).pack(side="right", padx=2)
 
         self.status_lbl = tk.Label(self.win, text="Loading licenses.json from GitHub...", bg="#0f172a", fg="#93c5fd", font=("Segoe UI", 9))
         self.status_lbl.pack(anchor="w", padx=14, pady=(0, 10))
@@ -1547,9 +1587,11 @@ class AdminLicenseManagerWindow:
         self.tree.delete(*self.tree.get_children())
         for k, v in sorted(self.licenses.items()):
             enabled = bool(v.get("enabled"))
+            hrs = "Anytime" if v.get("role") == "super" else f"{v.get('start_hour', '08:00')}-{v.get('end_hour', '16:00')}"
+            ah = "ALLOWED" if (v.get("role") == "super" or v.get("allow_after_hours")) else "BLOCKED"
             self.tree.insert(
                 "", "end", iid=k,
-                values=(k, v.get("operator", ""), v.get("role", "operator"), "ENABLED" if enabled else "DISABLED"),
+                values=(k, v.get("operator", ""), v.get("role", "operator"), "ENABLED" if enabled else "DISABLED", hrs, ah),
                 tags=("ON" if enabled else "OFF",),
             )
 
@@ -1563,13 +1605,50 @@ class AdminLicenseManagerWindow:
         self.tree.selection_set(k)
         self.status_lbl.config(text=f"'{k}' set to {'ENABLED' if enabled else 'DISABLED'} — click '☁ Save to GitHub' to apply.")
 
+    def _set_hours(self):
+        sel = self.tree.selection()
+        if not sel:
+            return
+        k = sel[0]
+        cur_s = self.licenses[k].get("start_hour", "08:00")
+        cur_e = self.licenses[k].get("end_hour", "16:00")
+        new_s = simpledialog.askstring("Start Time", f"Start time for {k} (24h HH:MM):", initialvalue=cur_s, parent=self.win)
+        if not new_s:
+            return
+        new_e = simpledialog.askstring("End Time", f"End time for {k} (24h HH:MM):", initialvalue=cur_e, parent=self.win)
+        if not new_e:
+            return
+        self.licenses[k]["start_hour"] = new_s.strip()
+        self.licenses[k]["end_hour"] = new_e.strip()
+        self._refresh_tree()
+        self.tree.selection_set(k)
+        self.status_lbl.config(text=f"'{k}' hours set to {new_s}-{new_e} — click '☁ Save to GitHub' to apply.")
+
+    def _toggle_after_hours(self):
+        sel = self.tree.selection()
+        if not sel:
+            return
+        k = sel[0]
+        cur = bool(self.licenses[k].get("allow_after_hours", False))
+        self.licenses[k]["allow_after_hours"] = not cur
+        self._refresh_tree()
+        self.tree.selection_set(k)
+        self.status_lbl.config(text=f"'{k}' after-hours set to {'ALLOWED' if not cur else 'BLOCKED'} — click '☁ Save to GitHub' to apply.")
+
     def _add_key(self):
         new_k = simpledialog.askstring("Add Key", "New Key (e.g., ZAIN-2026-012):", parent=self.win)
         if not new_k:
             return
         new_k = new_k.strip().upper()
         op_name = simpledialog.askstring("Operator Name", f"Operator name for {new_k}:", parent=self.win) or new_k
-        self.licenses[new_k] = {"operator": op_name.strip(), "enabled": True, "role": "operator"}
+        self.licenses[new_k] = {
+            "operator": op_name.strip(),
+            "enabled": True,
+            "role": "operator",
+            "start_hour": "08:00",
+            "end_hour": "16:00",
+            "allow_after_hours": False,
+        }
         self._refresh_tree()
         self.status_lbl.config(text=f"Added '{new_k}' — click '☁ Save to GitHub' to publish.")
 
@@ -1639,7 +1718,7 @@ class AdminLicenseManagerWindow:
 
 
 # ==============================================================================
-# MAIN GUI APPLICATION (v1.0.7 — AUTO-LOAD PREVIOUS FILES + SSL FALLBACK)
+# MAIN GUI APPLICATION (v1.0.8 — OFFICE HOURS + AUTO-LOAD + SSL FALLBACK)
 # ==============================================================================
 
 class LiveMasarHmsVerifierApp:
@@ -1751,7 +1830,6 @@ class LiveMasarHmsVerifierApp:
             bg="#334155", fg="white", font=("Segoe UI", 8, "bold"), relief="flat", padx=10, pady=2
         ).grid(row=1, column=2, sticky="w", padx=2)
 
-        # Two-row control toolbar (prevents buttons from being squeezed off-screen)
         ctrl = tk.Frame(top, bg="#1e293b")
         ctrl.grid(row=0, column=3, rowspan=2, padx=(10, 0), sticky="e")
 
@@ -1761,7 +1839,6 @@ class LiveMasarHmsVerifierApp:
         ctrl_row2 = tk.Frame(ctrl, bg="#1e293b")
         ctrl_row2.pack(anchor="e")
 
-        # Row 1: Checkboxes + Core Actions
         tk.Checkbutton(
             ctrl_row1, text="Auto-Resume", variable=self.auto_resume,
             bg="#1e293b", fg="#34d399", selectcolor="#0f172a", activebackground="#1e293b", font=("Segoe UI", 8, "bold")
@@ -1783,7 +1860,6 @@ class LiveMasarHmsVerifierApp:
             bg="#0d9488", fg="white", font=("Segoe UI", 8, "bold"), relief="flat", padx=9, pady=3
         ).pack(side="left", padx=2)
 
-        # Row 2: Update + Admin Tools
         self.update_btn = tk.Button(
             ctrl_row2, text=f"🔄 Check Update (v{APP_VERSION})", command=lambda: self._check_for_updates(manual=True),
             bg="#475569", fg="white", font=("Segoe UI", 8, "bold"), relief="flat", padx=8, pady=3
@@ -1898,7 +1974,6 @@ class LiveMasarHmsVerifierApp:
         )
         self.lbl_card_title.pack(fill="x")
 
-        # Selectable read-only Text widget (supports double-click, drag highlight, Ctrl+C, and right-click Copy)
         self.txt_fields = tk.Text(
             self.detail_card,
             height=7,
@@ -1927,7 +2002,6 @@ class LiveMasarHmsVerifierApp:
         self.fields_menu.add_command(label="Copy Selected", command=lambda: self.txt_fields.event_generate("<<Copy>>"))
         self.txt_fields.bind("<Button-3>", lambda e: self.fields_menu.tk_popup(e.x_root, e.y_root))
 
-        # Editor Bar: Surname, Given Name, Passport No, MRZ, Use Masar, Paste & Save HMS, Sync
         edit_bar = tk.Frame(self.right_pane, bg="#0f172a", padx=6, pady=5, highlightbackground="#475569", highlightthickness=1)
         edit_bar.pack(fill="x", padx=8, pady=(0, 4))
 
@@ -3437,12 +3511,10 @@ class LiveMasarHmsVerifierApp:
                     self._handle_open_and_paste_hms_if_requested(context, self._silent_hms_page)
                     self._check_and_sync_saved_hms_edit(context, self._silent_hms_page)
 
-                    # Admin Live HMS Audit queue
                     if self.admin_audit_active and self._process_admin_audit_step(context):
                         time.sleep(0.15)
                         continue
 
-                    # 1. Immediate priority: whichever mismatch record the user just clicked
                     if self.priority_inspect_idx is not None:
                         p_idx = self.priority_inspect_idx
                         self.priority_inspect_idx = None
@@ -3459,7 +3531,6 @@ class LiveMasarHmsVerifierApp:
                         self._update_single_tree_row(p_idx)
                         continue
 
-                    # 2. Idle background lookahead: silently pre-fetch the next upcoming mismatch record
                     if self.bg_prefetch_enabled.get() and self.records:
                         next_bg_idx = self._find_next_unfetched_mismatch_idx()
                         if next_bg_idx is not None:
@@ -3493,7 +3564,7 @@ class LiveMasarHmsVerifierApp:
             self._set_status(f"Notice: {err_msg}")
 
     def _schedule_periodic_update_check(self, interval_ms: int = 300000):
-        # Checks GitHub silently every 5 minutes for updates & license status
+        # Checks GitHub silently every 5 minutes for updates, license status, and office hours
         self.root.after(interval_ms, self._run_periodic_update_tick)
 
     def _run_periodic_update_tick(self):
@@ -3517,6 +3588,13 @@ class LiveMasarHmsVerifierApp:
                             "Access Revoked",
                             f"Your key ({saved_key}) has been disabled by the administrator.\n\nContact Imtiaz Khan IT Cell."
                         ),
+                        self.root.destroy(),
+                    ))
+                    return
+                time_ok, time_msg = is_within_allowed_hours(entry)
+                if not time_ok:
+                    self.root.after(0, lambda m=time_msg: (
+                        messagebox.showwarning("Not Office Timing", m),
                         self.root.destroy(),
                     ))
             except Exception:
