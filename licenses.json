@@ -63,5 +63,10 @@
     "operator": "ZAHID HUSSAIN",
     "enabled": true,
     "role": "operator"
+  },
+  "ASIF-2026-011": {
+    "operator": "ASIF CHANDIO",
+    "enabled": true,
+    "role": "operator"
   }
 }
