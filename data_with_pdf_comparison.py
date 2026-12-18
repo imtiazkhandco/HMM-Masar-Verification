@@ -18,7 +18,7 @@ from PIL import Image, ImageTk, ImageOps, ImageEnhance
 from openpyxl import load_workbook, Workbook
 from playwright.sync_api import sync_playwright
 
-APP_VERSION = "1.0.3"
+APP_VERSION = "1.0.5"
 GITHUB_REPO = "imtiazkhandco/HMM-Masar-Verification"
 GITHUB_BRANCH = "main"
 GITHUB_RAW_URL = f"https://raw.githubusercontent.com/{GITHUB_REPO}/{GITHUB_BRANCH}/data_with_pdf_comparison.py"
@@ -1358,6 +1358,10 @@ def load_cnic_records(file_path: str) -> list[dict]:
             "hms_mofa": "-",
             "hms_fetched": False,
             "mrz_parsed": False,
+            "audit_checked": False,
+            "prev_hms_name": "-",
+            "prev_hms_pp": "-",
+            "prev_tag": "",
             "status": "Pending",
             "comment": "",
             "tag": "PENDING",
@@ -1434,7 +1438,11 @@ def merge_saved_verification(records: list[dict]) -> int:
                 else:
                     rec["status"] = sr[9]
                     rec["comment"] = sr[10] if len(sr) > 10 else ""
-                if "VERIFIED MATCH" in rec["status"]:
+                if "OPERATOR FIXED" in rec["status"]:
+                    rec["tag"] = "FIXED_ON_HMS"
+                elif "STILL MISMATCH" in rec["status"]:
+                    rec["tag"] = "STILL_MISMATCH"
+                elif "VERIFIED MATCH" in rec["status"]:
                     rec["tag"] = "MATCH"
                 elif "NOT FOUND" in rec["status"]:
                     rec["tag"] = "NOT_FOUND"
@@ -1591,7 +1599,7 @@ class AdminLicenseManagerWindow:
 
 
 # ==============================================================================
-# MAIN GUI APPLICATION (v1.0.3 — DEVELOPED BY IMTIAZ KHAN IT CELL)
+# MAIN GUI APPLICATION (v1.0.5 — 2-ROW TOOLBAR + AUTO AUDIT REPORT EXPORT)
 # ==============================================================================
 
 class LiveMasarHmsVerifierApp:
@@ -1632,6 +1640,10 @@ class LiveMasarHmsVerifierApp:
         self._scan_expanded = False
         self._notified_update_ver = ""
 
+        # Admin Live HMS Audit state
+        self.admin_audit_active = False
+        self.admin_audit_queue: list[int] = []
+
         self.pil_original: Image.Image | None = None
         self.tk_image = None
         self.zoom_factor = 1.0
@@ -1651,7 +1663,7 @@ class LiveMasarHmsVerifierApp:
         top.pack(fill="x", padx=8, pady=(6, 3))
 
         tk.Label(top, text="1. Live Masar Data:", bg="#1e293b", fg="#34d399", font=("Segoe UI", 9, "bold")).grid(row=0, column=0, sticky="w")
-        tk.Entry(top, textvariable=self.masar_source_label, width=40, bg="#0f172a", fg="#f8fafc", state="readonly", readonlybackground="#0f172a").grid(row=0, column=1, padx=6, pady=2)
+        tk.Entry(top, textvariable=self.masar_source_label, width=38, bg="#0f172a", fg="#f8fafc", state="readonly", readonlybackground="#0f172a").grid(row=0, column=1, padx=6, pady=2)
 
         f1_btns = tk.Frame(top, bg="#1e293b")
         f1_btns.grid(row=0, column=2, sticky="w", padx=2)
@@ -1668,47 +1680,62 @@ class LiveMasarHmsVerifierApp:
         ).pack(side="left")
 
         tk.Label(top, text="2. Pilgrims CNIC CSV:", bg="#1e293b", fg="#e2e8f0", font=("Segoe UI", 9, "bold")).grid(row=1, column=0, sticky="w")
-        tk.Entry(top, textvariable=self.cnic_csv_path, width=40, bg="#0f172a", fg="#f8fafc", insertbackground="white").grid(row=1, column=1, padx=6, pady=2)
+        tk.Entry(top, textvariable=self.cnic_csv_path, width=38, bg="#0f172a", fg="#f8fafc", insertbackground="white").grid(row=1, column=1, padx=6, pady=2)
         tk.Button(
             top, text="Browse CNIC CSV / Excel", command=self._pick_cnic_csv,
             bg="#334155", fg="white", font=("Segoe UI", 8, "bold"), relief="flat", padx=10, pady=2
         ).grid(row=1, column=2, sticky="w", padx=2)
 
+        # Two-row control toolbar (prevents buttons from being squeezed off-screen)
         ctrl = tk.Frame(top, bg="#1e293b")
-        ctrl.grid(row=0, column=3, rowspan=2, padx=(8, 0), sticky="ns")
+        ctrl.grid(row=0, column=3, rowspan=2, padx=(10, 0), sticky="e")
 
+        ctrl_row1 = tk.Frame(ctrl, bg="#1e293b")
+        ctrl_row1.pack(anchor="e", pady=(0, 3))
+
+        ctrl_row2 = tk.Frame(ctrl, bg="#1e293b")
+        ctrl_row2.pack(anchor="e")
+
+        # Row 1: Checkboxes + Core Actions
         tk.Checkbutton(
-            ctrl, text="Auto-Resume", variable=self.auto_resume,
+            ctrl_row1, text="Auto-Resume", variable=self.auto_resume,
             bg="#1e293b", fg="#34d399", selectcolor="#0f172a", activebackground="#1e293b", font=("Segoe UI", 8, "bold")
         ).pack(side="left", padx=(0, 4))
 
         tk.Checkbutton(
-            ctrl, text="BG Pre-Fetch", variable=self.bg_prefetch_enabled,
+            ctrl_row1, text="BG Pre-Fetch", variable=self.bg_prefetch_enabled,
             bg="#1e293b", fg="#38bdf8", selectcolor="#0f172a", activebackground="#1e293b", font=("Segoe UI", 8, "bold")
         ).pack(side="left", padx=(0, 6))
 
         self.open_btn = tk.Button(
-            ctrl, text="▶ Connect Chrome", command=self._start_browser,
-            bg="#2563eb", fg="white", font=("Segoe UI", 9, "bold"), relief="flat", padx=11, pady=5
+            ctrl_row1, text="▶ Connect Chrome", command=self._start_browser,
+            bg="#2563eb", fg="white", font=("Segoe UI", 8, "bold"), relief="flat", padx=10, pady=3
         )
-        self.open_btn.pack(side="left", padx=3)
+        self.open_btn.pack(side="left", padx=2)
 
         tk.Button(
-            ctrl, text="💾 Export Excel", command=self._export_report,
-            bg="#0d9488", fg="white", font=("Segoe UI", 9, "bold"), relief="flat", padx=9, pady=5
-        ).pack(side="left", padx=3)
+            ctrl_row1, text="💾 Export Excel", command=self._export_report,
+            bg="#0d9488", fg="white", font=("Segoe UI", 8, "bold"), relief="flat", padx=9, pady=3
+        ).pack(side="left", padx=2)
 
+        # Row 2: Update + Admin Tools
         self.update_btn = tk.Button(
-            ctrl, text=f"🔄 Check Update (v{APP_VERSION})", command=lambda: self._check_for_updates(manual=True),
-            bg="#475569", fg="white", font=("Segoe UI", 8, "bold"), relief="flat", padx=8, pady=5
+            ctrl_row2, text=f"🔄 Check Update (v{APP_VERSION})", command=lambda: self._check_for_updates(manual=True),
+            bg="#475569", fg="white", font=("Segoe UI", 8, "bold"), relief="flat", padx=8, pady=3
         )
-        self.update_btn.pack(side="left", padx=3)
+        self.update_btn.pack(side="left", padx=2)
 
         if self.user_role == "super":
             tk.Button(
-                ctrl, text="🔑 Keys", command=lambda: AdminLicenseManagerWindow(self.root),
-                bg="#b45309", fg="white", font=("Segoe UI", 8, "bold"), relief="flat", padx=8, pady=5
-            ).pack(side="left", padx=3)
+                ctrl_row2, text="🔑 Keys", command=lambda: AdminLicenseManagerWindow(self.root),
+                bg="#b45309", fg="white", font=("Segoe UI", 8, "bold"), relief="flat", padx=9, pady=3
+            ).pack(side="left", padx=2)
+
+            self.audit_btn = tk.Button(
+                ctrl_row2, text="🔍 Live HMS Audit", command=self._start_admin_live_audit,
+                bg="#7c3aed", fg="white", font=("Segoe UI", 8, "bold"), relief="flat", padx=9, pady=3
+            )
+            self.audit_btn.pack(side="left", padx=2)
 
         strip = tk.Frame(self.root, bg="#0f172a")
         strip.pack(fill="x", padx=8, pady=2)
@@ -1733,6 +1760,7 @@ class LiveMasarHmsVerifierApp:
             ("ALL", "ALL"),
             ("MISMATCH", "🔴 ERRORS ONLY"),
             ("MATCH", "🟢 MATCHES"),
+            ("FIXED_ON_HMS", "🔵 FIXED BY OP"),
             ("NOT_FOUND", "🟠 NOT FOUND"),
         ]:
             tk.Button(
@@ -1790,6 +1818,8 @@ class LiveMasarHmsVerifierApp:
         self.tree.tag_configure("MISMATCH", background="#991b1b", foreground="#ffffff")
         self.tree.tag_configure("NOT_FOUND", background="#78350f", foreground="#fffbeb")
         self.tree.tag_configure("PENDING", background="#1e293b", foreground="#e2e8f0")
+        self.tree.tag_configure("FIXED_ON_HMS", background="#0369a1", foreground="#e0f2fe")
+        self.tree.tag_configure("STILL_MISMATCH", background="#b45309", foreground="#fef3c7")
 
         self.right_pane = tk.Frame(self.paned, bg="#1e293b")
         self.paned.add(self.right_pane, width=820, stretch="always")
@@ -1806,7 +1836,7 @@ class LiveMasarHmsVerifierApp:
         # Selectable read-only Text widget (supports double-click, drag highlight, Ctrl+C, and right-click Copy)
         self.txt_fields = tk.Text(
             self.detail_card,
-            height=5,
+            height=7,
             bg="#0f172a",
             fg="#f8fafc",
             font=("Consolas", 10),
@@ -2001,8 +2031,8 @@ class LiveMasarHmsVerifierApp:
 
     def _recalc_counts(self):
         total = len(self.records)
-        matched = sum(1 for r in self.records if r["tag"] == "MATCH")
-        mismatch = sum(1 for r in self.records if r["tag"] == "MISMATCH")
+        matched = sum(1 for r in self.records if r["tag"] in ("MATCH", "FIXED_ON_HMS"))
+        mismatch = sum(1 for r in self.records if r["tag"] in ("MISMATCH", "STILL_MISMATCH"))
         not_found = sum(1 for r in self.records if r["tag"] == "NOT_FOUND")
         cached_scans = sum(1 for r in self.records if r.get("hms_fetched"))
         done = matched + mismatch + not_found
@@ -2291,9 +2321,19 @@ class LiveMasarHmsVerifierApp:
         self._run_mrz_for_index(self.current_index, notify_if_current=force_notify)
 
     def _show_record_details(self, rec: dict):
-        is_err = rec["tag"] in ("MISMATCH", "NOT_FOUND")
-        border_col = "#ef4444" if is_err else ("#10b981" if rec["tag"] == "MATCH" else "#334155")
-        bg_col = "#450a0a" if rec["tag"] == "MISMATCH" else "#0f172a"
+        is_err = rec["tag"] in ("MISMATCH", "NOT_FOUND", "STILL_MISMATCH")
+        if rec["tag"] == "FIXED_ON_HMS":
+            border_col = "#38bdf8"
+            bg_col = "#0c4a6e"
+            fg_col = "#e0f2fe"
+        elif rec["tag"] == "STILL_MISMATCH":
+            border_col = "#f59e0b"
+            bg_col = "#451a03"
+            fg_col = "#fef3c7"
+        else:
+            border_col = "#ef4444" if is_err else ("#10b981" if rec["tag"] == "MATCH" else "#334155")
+            bg_col = "#450a0a" if rec["tag"] == "MISMATCH" else "#0f172a"
+            fg_col = "#fecaca" if is_err else "#f8fafc"
 
         shown_given = rec["hms_given"] if rec["hms_given"] != "-" else (rec.get("csv_given") or "-")
         shown_surname = rec["hms_surname"] if rec["hms_surname"] != "-" else (rec.get("csv_surname") or "-")
@@ -2304,7 +2344,7 @@ class LiveMasarHmsVerifierApp:
         self.detail_card.config(highlightbackground=border_col, bg=bg_col)
         self.lbl_card_title.config(
             text=f"RECORD #{rec['idx']} — {rec['status'].upper()}",
-            fg="#fca5a5" if is_err else "#38bdf8",
+            fg="#38bdf8" if rec["tag"] == "FIXED_ON_HMS" else ("#fca5a5" if is_err else "#38bdf8"),
             bg=bg_col
         )
         info_txt = (
@@ -2314,7 +2354,13 @@ class LiveMasarHmsVerifierApp:
             f"Masar Live Name:  {rec['masar_name']}\n"
             f"Passport No:      {src_tag} = {shown_pp}   |   Masar = {rec['masar_pp']}   |   Visa Status: {rec.get('masar_visa_status', '-')}"
         )
-        self.txt_fields.config(state="normal", bg=bg_col, fg="#fecaca" if is_err else "#f8fafc")
+        if rec.get("audit_checked"):
+            info_txt += (
+                f"\n[PREVIOUS (OLD)]  Name = {rec.get('prev_hms_name', '-')}   |   PP = {rec.get('prev_hms_pp', '-')}\n"
+                f"[LIVE HMS NOW]    Name = {rec['hms_combined']}   |   PP = {rec['hms_pp']}"
+            )
+
+        self.txt_fields.config(state="normal", bg=bg_col, fg=fg_col)
         self.txt_fields.delete("1.0", "end")
         self.txt_fields.insert("1.0", info_txt)
         self.txt_fields.config(state="disabled")
@@ -2350,7 +2396,7 @@ class LiveMasarHmsVerifierApp:
         if idx < 0 or idx >= len(self.records):
             return
         rec = self.records[idx]
-        if rec["tag"] == "MATCH":
+        if rec["tag"] in ("MATCH", "FIXED_ON_HMS"):
             return
         if not self.chrome_connected.is_set():
             self._set_status(
@@ -2408,7 +2454,7 @@ class LiveMasarHmsVerifierApp:
         total = len(self.records)
         for offset in range(1, total + 1):
             cand = (self.current_index + offset) % total
-            if self.records[cand]["tag"] in ("MISMATCH", "NOT_FOUND"):
+            if self.records[cand]["tag"] in ("MISMATCH", "NOT_FOUND", "STILL_MISMATCH"):
                 self._select_and_inspect_index(cand)
                 return
         messagebox.showinfo("No Errors", "No red mismatch records found so far!")
@@ -2871,7 +2917,7 @@ class LiveMasarHmsVerifierApp:
         total = len(self.records)
         for offset in range(1, total + 1):
             cand = (saved_idx + offset) % total
-            if self.records[cand]["tag"] in ("MISMATCH", "NOT_FOUND"):
+            if self.records[cand]["tag"] in ("MISMATCH", "NOT_FOUND", "STILL_MISMATCH"):
                 self._select_and_inspect_index(cand)
                 return
         if saved_idx + 1 < total:
@@ -3192,6 +3238,93 @@ class LiveMasarHmsVerifierApp:
         finally:
             self.root.after(0, lambda: self.fetch_live_btn.config(state="normal"))
 
+    def _start_admin_live_audit(self):
+        if not self.records:
+            messagebox.showwarning("No Data", "Load the operator's CSV/Excel report first.")
+            return
+        if not self.chrome_connected.is_set():
+            messagebox.showwarning("Connect Chrome", "Click '▶ Connect Chrome' first (logged into HMS & Masar).")
+            return
+
+        for rec in self.records:
+            if not rec.get("audit_checked"):
+                rec["prev_hms_name"] = rec["hms_combined"] if rec["hms_combined"] not in ("", "-") else (rec.get("csv_full_name") or "-")
+                rec["prev_hms_pp"] = rec["hms_pp"] if rec["hms_pp"] not in ("", "-") else (rec.get("csv_pp") or "-")
+                rec["prev_tag"] = rec["tag"]
+
+        self.admin_audit_queue = list(range(len(self.records)))
+        self.admin_audit_active = True
+        self.audit_btn.config(text="⏹ Stop Audit", bg="#dc2626", command=self._stop_admin_live_audit)
+        self._set_status(f"Admin Live HMS Audit started for {len(self.admin_audit_queue):,} records...")
+
+    def _stop_admin_live_audit(self):
+        self.admin_audit_active = False
+        self.admin_audit_queue.clear()
+        if hasattr(self, "audit_btn"):
+            self.audit_btn.config(text="🔍 Live HMS Audit", bg="#7c3aed", command=self._start_admin_live_audit)
+        self._set_status("Admin Live HMS Audit stopped.")
+
+    def _export_audit_report(self):
+        if not self.records:
+            return
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        out_path = os.path.join(os.getcwd(), f"Audit_Report_{stamp}.xlsx")
+
+        wb = Workbook(write_only=True)
+        ws = wb.create_sheet(title="Admin Live HMS Audit")
+        headers = [
+            "#", "CNIC", "Previous Name (Old)", "Live HMS Name",
+            "Previous PP (Old)", "Live HMS PP", "Masar Live Name",
+            "Masar PP", "Audit Result / Status", "Comment"
+        ]
+        ws.append(headers)
+        for r in self.records:
+            ws.append([
+                r["idx"], r["cnic"], r.get("prev_hms_name", "-"), r["hms_combined"],
+                r.get("prev_hms_pp", "-"), r["hms_pp"], r["masar_name"],
+                r["masar_pp"], r["status"], r["comment"]
+            ])
+        wb.save(out_path)
+        self._set_status(f"✔ Audit Report saved: {out_path}")
+        self.root.after(0, lambda p=out_path: messagebox.showinfo("Audit Report Saved", f"Admin Live HMS Audit complete!\n\nSaved to:\n{p}"))
+
+    def _process_admin_audit_step(self, context) -> bool:
+        if not self.admin_audit_active or not self.admin_audit_queue:
+            if self.admin_audit_active:
+                self._stop_admin_live_audit()
+                self._export_audit_report()
+            return False
+
+        idx = self.admin_audit_queue.pop(0)
+        rec = self.records[idx]
+        self._set_status(f"Auditing #{rec['idx']} ({rec['cnic']}) — {len(self.admin_audit_queue):,} remaining...")
+
+        try:
+            self._process_single_index(context, self._silent_hms_page, idx, fetch_scan=False)
+            rec["audit_checked"] = True
+
+            prev_name = normalize_name(rec.get("prev_hms_name", ""))
+            prev_pp = clean_passport(rec.get("prev_hms_pp", ""))
+            live_name = normalize_name(rec.get("hms_combined", ""))
+            live_pp = clean_passport(rec.get("hms_pp", ""))
+
+            changed_on_hms = (live_name != prev_name) or (live_pp != prev_pp)
+
+            if rec["tag"] == "MATCH" and changed_on_hms:
+                rec["tag"] = "FIXED_ON_HMS"
+                rec["status"] = "UPDATED ON HMS (✔ OPERATOR FIXED)"
+            elif rec["tag"] == "MISMATCH" and changed_on_hms:
+                rec["tag"] = "STILL_MISMATCH"
+                rec["status"] = "CHANGED ON HMS (✖ STILL MISMATCH)"
+            elif rec["tag"] == "MISMATCH" and not changed_on_hms:
+                rec["status"] = "ERROR: NOT UPDATED ON HMS"
+        except Exception as e:
+            rec["status"] = f"AUDIT ERR: {str(e).splitlines()[0][:55]}"
+
+        self._recalc_counts()
+        self._update_single_tree_row(idx)
+        return True
+
     def _worker(self):
         try:
             with sync_playwright() as p:
@@ -3236,6 +3369,11 @@ class LiveMasarHmsVerifierApp:
 
                     self._handle_open_and_paste_hms_if_requested(context, self._silent_hms_page)
                     self._check_and_sync_saved_hms_edit(context, self._silent_hms_page)
+
+                    # Admin Live HMS Audit queue
+                    if self.admin_audit_active and self._process_admin_audit_step(context):
+                        time.sleep(0.15)
+                        continue
 
                     # 1. Immediate priority: whichever mismatch record the user just clicked
                     if self.priority_inspect_idx is not None:
