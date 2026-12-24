@@ -83,5 +83,29 @@
     "enabled": true,
     "role": "operator",
     "allow_after_hours": true
+  },
+  "ALTAF": {
+    "operator": "altaf-2026-002",
+    "enabled": true,
+    "role": "operator",
+    "start_hour": "08:00",
+    "end_hour": "16:00",
+    "allow_after_hours": false
+  },
+  "JAVED": {
+    "operator": "javed-2026-002",
+    "enabled": true,
+    "role": "operator",
+    "start_hour": "08:00",
+    "end_hour": "16:00",
+    "allow_after_hours": false
+  },
+  "TAUFEEQ-2026-001": {
+    "operator": "TAUFEEQ",
+    "enabled": true,
+    "role": "operator",
+    "start_hour": "08:00",
+    "end_hour": "16:00",
+    "allow_after_hours": false
   }
 }
