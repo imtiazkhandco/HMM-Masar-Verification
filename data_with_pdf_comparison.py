@@ -21,7 +21,7 @@ from PIL import Image, ImageTk, ImageOps, ImageEnhance
 from openpyxl import load_workbook, Workbook
 from playwright.sync_api import sync_playwright
 
-APP_VERSION = "1.0.8"
+APP_VERSION = "1.0.9"
 GITHUB_REPO = "imtiazkhandco/HMM-Masar-Verification"
 GITHUB_BRANCH = "main"
 GITHUB_RAW_URL = f"https://raw.githubusercontent.com/{GITHUB_REPO}/{GITHUB_BRANCH}/data_with_pdf_comparison.py"
@@ -607,7 +607,7 @@ def fetch_masar_live_via_console_api(masar_page, save_dir: str = LIVE_DOWNLOAD_D
 
             deadline = time.time() + 25
             while not _CAPTURED_MASAR_REQ and time.time() < deadline:
-                time.sleep(0.25)
+                masar_page.wait_for_timeout(250)
 
         if not _CAPTURED_MASAR_REQ:
             raise RuntimeError(
@@ -3694,6 +3694,109 @@ class LiveMasarHmsVerifierApp:
 
         if not silent:
             messagebox.showinfo("Exported", f"Verification report saved to:\n{xlsx_out}\n{csv_out}")
+
+
+# === LIVE MASAR PASSPORT FILTER (v1.0.9) ===
+import sys
+app = sys.modules[__name__]
+
+API = "list-normal-labour-applicants"
+
+
+def masar_lookup(page, passport):
+    """Type the passport into the Masar table filter and return matching rows."""
+    if "/login" in page.url:
+        raise RuntimeError("Masar is on the login page - log in and open Pilgrims List")
+
+    header = page.locator("th", has_text=re.compile("passport number", re.I)).first
+    header.wait_for(state="visible", timeout=10000)
+    header.locator("[class*='filter']:visible, button:visible").last.click()
+
+    box = page.locator(
+        ".p-column-filter-overlay input:visible, .p-overlaypanel input:visible, "
+        ".p-popover input:visible"
+    ).first
+    box.fill(passport)
+
+    def is_our_request(resp):
+        req = resp.request
+        return API in resp.url and req.method == "POST" and passport in (req.post_data or "")
+
+    with page.expect_response(is_our_request, timeout=30000) as info:
+        page.get_by_role("button", name="Apply").click()
+
+    resp = info.value
+    if not resp.ok:
+        raise RuntimeError(f"Masar returned HTTP {resp.status}")
+    body = resp.json()
+    body = body.get("response") or body
+    if body.get("traceError"):
+        raise RuntimeError(f"Masar refused the request ({body['traceError']})")
+    data = body.get("data")
+    rows = data.get("content") if isinstance(data, dict) else data
+    if not isinstance(rows, list):
+        raise RuntimeError("Unexpected Masar response")
+
+    found = app.index_flat_records_by_passport([app._normalize_masar_dto_row(r) for r in rows])
+    return {passport: found[passport]} if passport in found else {}
+
+
+_original_process = app.LiveMasarHmsVerifierApp._process_single_index
+
+
+def process_with_masar(self, context, hms_page, idx, fetch_scan=True):
+    _original_process(self, context, hms_page, idx, fetch_scan=fetch_scan)  # live HMS
+    rec = self.records[idx]
+    if rec["tag"] == "NOT_FOUND":
+        return
+
+    passport = app.clean_passport(rec["hms_pp"]) or app.clean_passport(rec["csv_pp"])
+    try:
+        if not passport:
+            raise RuntimeError("No passport number on HMS or CSV")
+        page = next((p for p in context.pages
+                     if not p.is_closed() and "masar.nusuk.sa" in p.url), None)
+        if page is None:
+            raise RuntimeError("Masar tab is not open")
+        with self.browser_lock:
+            found = masar_lookup(page, passport)
+            page.wait_for_timeout(1500)  # pace requests
+    except Exception as err:
+        # A failed lookup is not a mismatch
+        rec["tag"] = "PENDING"
+        rec["status"] = f"MASAR LOOKUP FAILED: {str(err).splitlines()[0][:60]}"
+        return
+
+    self.by_passport.pop(passport, None)
+    self.by_passport.update(found)
+    self.by_passport.setdefault("_live", {})  # lets "not found" be evaluated
+    self._evaluate_record_against_masar(rec)
+
+
+def next_unchecked(self):
+    total = len(self.records)
+    for offset in range(1, total + 1):
+        i = (self.current_index + offset) % total
+        rec = self.records[i]
+        if rec["tag"] in ("PENDING", "MISMATCH", "NOT_FOUND") and not rec.get("hms_fetched"):
+            return i
+    return None
+
+
+_original_match = app.names_match
+
+
+def strict_names_match(masar_name, given, surname):
+    """A single part (only given or only surname) is no longer a full match."""
+    m, g, s = (app.normalize_name(x) for x in (masar_name, given, surname))
+    if g and s and g != s and m in (g, s):
+        return False
+    return _original_match(masar_name, given, surname)
+
+
+app.LiveMasarHmsVerifierApp._process_single_index = process_with_masar
+app.LiveMasarHmsVerifierApp._find_next_unfetched_mismatch_idx = next_unchecked
+app.names_match = strict_names_match
 
 
 if __name__ == "__main__":
