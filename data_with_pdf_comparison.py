@@ -21,7 +21,7 @@ from PIL import Image, ImageTk, ImageOps, ImageEnhance
 from openpyxl import load_workbook, Workbook
 from playwright.sync_api import sync_playwright
 
-APP_VERSION = "1.0.9"
+APP_VERSION = "1.0.10"
 GITHUB_REPO = "imtiazkhandco/HMM-Masar-Verification"
 GITHUB_BRANCH = "main"
 GITHUB_RAW_URL = f"https://raw.githubusercontent.com/{GITHUB_REPO}/{GITHUB_BRANCH}/data_with_pdf_comparison.py"
@@ -3696,10 +3696,7 @@ class LiveMasarHmsVerifierApp:
             messagebox.showinfo("Exported", f"Verification report saved to:\n{xlsx_out}\n{csv_out}")
 
 
-# === LIVE MASAR PASSPORT FILTER (v1.0.9) ===
-import sys
-app = sys.modules[__name__]
-
+# === LIVE MASAR PASSPORT FILTER (v1.0.10) ===
 API = "list-normal-labour-applicants"
 
 
@@ -3737,11 +3734,11 @@ def masar_lookup(page, passport):
     if not isinstance(rows, list):
         raise RuntimeError("Unexpected Masar response")
 
-    found = app.index_flat_records_by_passport([app._normalize_masar_dto_row(r) for r in rows])
+    found = index_flat_records_by_passport([_normalize_masar_dto_row(r) for r in rows])
     return {passport: found[passport]} if passport in found else {}
 
 
-_original_process = app.LiveMasarHmsVerifierApp._process_single_index
+_original_process = LiveMasarHmsVerifierApp._process_single_index
 
 
 def process_with_masar(self, context, hms_page, idx, fetch_scan=True):
@@ -3750,7 +3747,7 @@ def process_with_masar(self, context, hms_page, idx, fetch_scan=True):
     if rec["tag"] == "NOT_FOUND":
         return
 
-    passport = app.clean_passport(rec["hms_pp"]) or app.clean_passport(rec["csv_pp"])
+    passport = clean_passport(rec["hms_pp"]) or clean_passport(rec["csv_pp"])
     try:
         if not passport:
             raise RuntimeError("No passport number on HMS or CSV")
@@ -3783,20 +3780,20 @@ def next_unchecked(self):
     return None
 
 
-_original_match = app.names_match
+_original_match = names_match
 
 
 def strict_names_match(masar_name, given, surname):
     """A single part (only given or only surname) is no longer a full match."""
-    m, g, s = (app.normalize_name(x) for x in (masar_name, given, surname))
+    m, g, s = (normalize_name(x) for x in (masar_name, given, surname))
     if g and s and g != s and m in (g, s):
         return False
     return _original_match(masar_name, given, surname)
 
 
-app.LiveMasarHmsVerifierApp._process_single_index = process_with_masar
-app.LiveMasarHmsVerifierApp._find_next_unfetched_mismatch_idx = next_unchecked
-app.names_match = strict_names_match
+LiveMasarHmsVerifierApp._process_single_index = process_with_masar
+LiveMasarHmsVerifierApp._find_next_unfetched_mismatch_idx = next_unchecked
+names_match = strict_names_match
 
 
 if __name__ == "__main__":
