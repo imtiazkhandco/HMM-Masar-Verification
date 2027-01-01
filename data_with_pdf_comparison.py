@@ -21,7 +21,7 @@ from PIL import Image, ImageTk, ImageOps, ImageEnhance
 from openpyxl import load_workbook, Workbook
 from playwright.sync_api import sync_playwright
 
-APP_VERSION = "1.0.10"
+APP_VERSION = "1.0.23"
 GITHUB_REPO = "imtiazkhandco/HMM-Masar-Verification"
 GITHUB_BRANCH = "main"
 GITHUB_RAW_URL = f"https://raw.githubusercontent.com/{GITHUB_REPO}/{GITHUB_BRANCH}/data_with_pdf_comparison.py"
@@ -631,7 +631,8 @@ def fetch_masar_live_via_console_api(masar_page, save_dir: str = LIVE_DOWNLOAD_D
         all_records: list[dict] = []
 
         while True:
-            batch_body = {**base_body, "limit": batch_size, "offset": offset}
+            # filterList must be empty: a passport filter left on the page would return 1 record
+            batch_body = {**base_body, "filterList": [], "limit": batch_size, "offset": offset}
             if status_cb:
                 status_cb(f"Fetching Masar API batch offset={offset} (limit={batch_size}, collected {len(all_records):,})...")
 
@@ -3760,8 +3761,9 @@ def process_with_masar(self, context, hms_page, idx, fetch_scan=True):
             page.wait_for_timeout(1500)  # pace requests
     except Exception as err:
         # A failed lookup is not a mismatch
-        rec["tag"] = "PENDING"
-        rec["status"] = f"MASAR LOOKUP FAILED: {str(err).splitlines()[0][:60]}"
+        # keep the red/green result from the bulk Masar data, only add a note
+        reason = f"LIVE CHECK FAILED: {str(err).splitlines()[0][:60]}"
+        rec["status"] = reason if rec["tag"] == "PENDING" else f"{rec['status']} ({reason})"
         return
 
     self.by_passport.pop(passport, None)
@@ -3786,14 +3788,579 @@ _original_match = names_match
 def strict_names_match(masar_name, given, surname):
     """A single part (only given or only surname) is no longer a full match."""
     m, g, s = (normalize_name(x) for x in (masar_name, given, surname))
-    if g and s and g != s and m in (g, s):
-        return False
+    # reject only if the other part adds a word Masar does not have (repeats are fine)
+    for part, other in ((g, s), (s, g)):
+        if m == part and not set(other.split()) <= set(m.split()):
+            return False
     return _original_match(masar_name, given, surname)
 
 
 LiveMasarHmsVerifierApp._process_single_index = process_with_masar
 LiveMasarHmsVerifierApp._find_next_unfetched_mismatch_idx = next_unchecked
 names_match = strict_names_match
+
+
+# === PICTURE VERIFICATION MODULE (manual visual check, photos kept in memory only) ===
+PIC_RESULTS_CSV = os.path.join(APP_DATA_DIR, "picture_verification.csv")
+
+PIC_HMS_JS = r"""(html) => {
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  const all = [...doc.querySelectorAll('body *')];
+  const clean = e => (e.textContent || '').replace(/\s+/g, ' ').trim();
+  const fields = {};
+  for (const label of ['Passport No.', 'Surname', 'Given Name', 'Date of Birth (DOB)',
+                       'Gender', 'Date of Expiry', 'Current Masar:']) {
+    const el = all.find(e => clean(e) === label);
+    if (!el) continue;
+    fields[label] = el.nextElementSibling ? clean(el.nextElementSibling)
+                  : clean(el.parentElement).replace(label, '').trim();
+  }
+  const link = [...doc.querySelectorAll('a')].find(a => /Download Passport Photo/i.test(a.textContent));
+  const cards = [...doc.querySelectorAll('div')]
+    .filter(d => /PASSPORT-SIZE PHOTO/i.test(d.textContent) && d.querySelectorAll('img').length === 1)
+    .sort((a, b) => a.textContent.length - b.textContent.length);
+  return { fields, photo: [link && link.getAttribute('href'),
+                           cards[0] && cards[0].querySelector('img').getAttribute('src')] };
+}"""
+
+PIC_IMG_JS = """async (el) => {
+  try {
+    const blob = await (await fetch(el.currentSrc || el.src)).blob();
+    return await new Promise(done => { const r = new FileReader(); r.onload = () => done(r.result); r.readAsDataURL(blob); });
+  } catch (e) { return null; }
+}"""
+
+
+def pic_fetch_hms(self, context, cnic):
+    data = self._fetch_hms_record_and_scan(context, self._silent_hms_page, cnic, fetch_scan=True)
+    if not data:
+        raise RuntimeError("CNIC not found on HMS")
+    out = {"passport": clean_passport(data.get("passportNo", "")), "scan": data.get("scan_bytes"),
+           "photo": None, "fields": {"Name": data.get("fullName", ""), "Passport No.": data.get("passportNo", "")}}
+    page = self._silent_hms_page
+    link = page.locator("table tbody tr", has_text=cnic).first.locator("a[href*='applicant']").first
+    if link.count():
+        url = page.evaluate("(h) => new URL(h, location.href).href", link.get_attribute("href"))
+        parsed = page.evaluate(PIC_HMS_JS, context.request.get(url, timeout=20000).text())
+        out["fields"].update(parsed["fields"])
+        out["fields"]["Name"] = (out["fields"]["Name"] or
+                                 f'{out["fields"].get("Given Name", "")} {out["fields"].get("Surname", "")}'.strip().upper())
+        for src in filter(None, parsed["photo"]):
+            if src.startswith("data:image"):
+                out["photo"] = base64.b64decode(src.split(",", 1)[1])
+                break
+            full = page.evaluate("([s, b]) => new URL(s, b).href", [src, url])
+            resp = context.request.get(full, timeout=20000)
+            if resp.ok and resp.headers.get("content-type", "").startswith("image"):
+                out["photo"] = resp.body()
+                break
+    return out
+
+
+def pic_image_bytes(img):
+    src = img.get_attribute("src") or ""
+    if src.startswith("data:image"):
+        return base64.b64decode(src.split(",", 1)[1])
+    uri = img.evaluate(PIC_IMG_JS)
+    if uri and uri.startswith("data:image"):
+        return base64.b64decode(uri.split(",", 1)[1])
+    return img.screenshot()
+
+
+def pic_wait_photo(img, timeout=20):
+    """Masar shows a placeholder icon first; wait for the real JPEG."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if (img.get_attribute("src") or "").startswith(("data:image/jpeg", "data:image/jpg")):
+            return pic_image_bytes(img)
+        time.sleep(0.3)
+    raise RuntimeError("only the placeholder icon loaded - no applicant photo")
+
+
+MASAR_LIST_PATH = ""  # remembered when a record is opened for editing
+
+
+def masar_away(page):
+    path = page.url.split("?")[0]
+    return "/details" in path or bool(MASAR_LIST_PATH) and path != MASAR_LIST_PATH
+
+
+def pic_back_to_list(page):
+    for _ in range(3):
+        if not masar_away(page):
+            return
+        page.go_back(wait_until="domcontentloaded")
+        page.wait_for_timeout(800)
+    page.locator("th").first.wait_for(timeout=20000)
+
+
+def pic_fetch_masar(context, passport):
+    page = next((p for p in context.pages if not p.is_closed() and "masar.nusuk.sa" in p.url), None)
+    if page is None:
+        raise RuntimeError("Masar tab is not open")
+    step, detail = "going back to Pilgrims List", page
+    before = list(context.pages)
+    try:
+        pic_back_to_list(page)
+        step = "filtering by passport number"
+        found = masar_lookup(page, passport)
+        if passport not in found:
+            raise RuntimeError(f"Passport {passport} not found on Masar")
+        info = found[passport]
+        text = [f"Name: {info['name']}", f"Passport No.: {passport}", f"MOFA No.: {info['mofa']}",
+                f"Visa Status: {info['visa_status']}", ""]
+        out = {"photo": None, "scan": None}
+        try:
+            step = "clicking View"
+            row = page.locator("table tbody tr", has_text=passport).first
+            row.wait_for(timeout=10000)
+            eye = row.locator("i.pi-eye")
+            if not eye.count():  # actions column can sit outside the row
+                eye = page.locator("i.pi-eye:visible")
+            eye.first.wait_for(state="visible", timeout=10000)
+
+            detail = None
+            for attempt in range(2):
+                step = "clicking the View eye icon"
+                eye.first.click(timeout=8000)
+                step = "waiting for the details page to open"
+                deadline = time.time() + 15
+                while detail is None and time.time() < deadline:
+                    detail = next((p for p in context.pages
+                                   if not p.is_closed() and "/details" in p.url), None)
+                    if detail is None:
+                        page.wait_for_timeout(300)
+                if detail is not None:
+                    break
+            if detail is None:
+                detail = page
+                raise RuntimeError(f"still on {page.url.split('?')[0]}")
+
+            step = "reading the details page"
+            try:
+                detail.locator(":text('Personal Information'):visible").first.wait_for(timeout=20000)
+                body = detail.locator("body").inner_text()
+                body = body[max(0, body.find("Personal Information")):]
+                body = body.split("Contact information")[0]
+                text += [x.strip() for x in body.splitlines() if x.strip()][:40]
+            except Exception:
+                text.append("(Personal Information section not read)")
+
+            step = "waiting for the applicant photo"
+            avatar = detail.locator("img[alt='Applicant photo']").first
+            avatar.wait_for(state="visible", timeout=20000)
+            out["photo"] = pic_wait_photo(avatar)
+
+            step = "opening the large picture"
+            avatar.click(force=True)  # force: the eye overlay may cover the image
+            title = detail.get_by_text("Pilgrim Image", exact=True)
+            title.wait_for(timeout=8000)
+            large = title.locator("xpath=ancestor::*[.//img][1]").locator("img").first
+            out["photo"] = pic_wait_photo(large, timeout=8)
+        except Exception as err:
+            text.insert(0, f"PROBLEM while {step}: {str(err).splitlines()[0][:150]}")
+        out["text"] = "\n".join(text)
+        return out
+    except Exception as err:
+        raise RuntimeError(f"while {step}: {str(err).splitlines()[0][:150]}")
+    finally:
+        if detail is not page:
+            detail.close()
+        else:
+            try:
+                pic_back_to_list(page)
+            except Exception:
+                pass
+
+
+class PictureVerificationWindow:
+    PANELS = [("hms_photo", "HMS Photo"), ("masar_photo", "Masar Photo"),
+              ("hms_scan", "HMS Passport"), ("masar_scan", "Masar Passport")]
+
+    def __init__(self, owner):
+        self.owner, self.records, self.cache, self.idx, self.images = owner, [], {}, 0, {}
+        self.win = tk.Toplevel(owner.root)
+        self.win.title("Picture Verification")
+        owner.pictures_open = getattr(owner, "pictures_open", 0) + 1
+        self.win.bind("<Destroy>", self.closed)
+        owner._set_status("Background jobs paused while Picture Verification is open.")
+        self.win.geometry("1200x760")
+        top = tk.Frame(self.win)
+        top.pack(fill="x", padx=8, pady=6)
+        for text, cmd in [("📂 Load Batch File", self.load), ("◀ Previous", lambda: self.show(self.idx - 1)),
+                          ("Next ▶", lambda: self.show(self.idx + 1)), ("⟳ Retry", self.retry)]:
+            tk.Button(top, text=text, command=cmd).pack(side="left", padx=3)
+        self.status = tk.Label(top, text="Load a batch file to start")
+        self.status.pack(side="left", padx=12)
+
+        bottom = tk.Frame(self.win)
+        bottom.pack(side="bottom", fill="x", padx=8, pady=8)
+        for text, color in [("SAME PERSON", "#059669"), ("DIFFERENT", "#dc2626"), ("UNCLEAR", "#b45309")]:
+            tk.Button(bottom, text=text, bg=color, fg="white", padx=20, pady=6,
+                      command=lambda t=text: self.decide(t)).pack(side="left", padx=4)
+
+        body = tk.Frame(self.win)
+        body.pack(fill="both", expand=True, padx=8)
+        self.labels, self.texts = {}, {}
+        for col, (key, title) in enumerate(self.PANELS):
+            body.columnconfigure(col, weight=1, uniform="p")
+            box = tk.LabelFrame(body, text=title, width=280, height=340)
+            box.grid(row=0, column=col, sticky="nsew", padx=3)
+            box.pack_propagate(False)
+            self.labels[key] = tk.Label(box, text="-")
+            self.labels[key].pack(expand=True)
+            self.labels[key].bind("<Button-1>", lambda e, k=key: self.enlarge(k))
+        for col, (key, title) in enumerate([("hms", "HMS Data"), ("masar", "Masar Data")]):
+            box = tk.LabelFrame(body, text=title)
+            box.grid(row=1, column=col * 2, columnspan=2, sticky="nsew", padx=3, pady=6)
+            self.texts[key] = tk.Text(box, height=12, width=40, wrap="word")
+            self.texts[key].pack(fill="both", expand=True)
+        body.rowconfigure(1, weight=1)
+
+    def closed(self, event):
+        if event.widget is self.win:
+            self.owner.pictures_open -= 1
+            if not self.owner.pictures_open:
+                self.owner._set_status("Background jobs resumed.")
+
+    def load(self):
+        path = filedialog.askopenfilename(parent=self.win, filetypes=[("CSV or Excel", "*.csv *.xlsx")])
+        if not path:
+            return
+        records = load_cnic_records(path)
+        if not records:
+            messagebox.showerror("Batch File", "No CNIC records found in this file.", parent=self.win)
+            return
+        self.records, self.cache = records, {}
+        if not self.owner.chrome_connected.is_set() and str(self.owner.open_btn["state"]) != "disabled":
+            self.owner.open_btn.config(state="disabled")
+            threading.Thread(target=self.owner._worker, daemon=True).start()
+        self.show(0)
+
+    def show(self, idx):
+        if not 0 <= idx < len(self.records):
+            return
+        self.idx = idx
+        rec = self.records[idx]
+        self.status.config(text=f"Record {idx + 1} of {len(self.records)} | {rec['cnic']}")
+        data = self.cache.get(idx)
+        for key, _ in self.PANELS:
+            side, kind = key.split("_")
+            self.images[key] = (data or {}).get(side, {}).get(kind)
+            self.draw(key, "Loading..." if data is None else "Not available")
+        for side, widget in self.texts.items():
+            part = (data or {}).get(side, {})
+            text = part.get("error") or part.get("text") or "\n".join(
+                f"{k}: {v}" for k, v in part.get("fields", {}).items())
+            widget.delete("1.0", "end")
+            widget.insert("1.0", text or "Loading...")
+        if data is None:
+            self.owner.picture_request = (self, idx, rec)
+
+    def draw(self, key, empty):
+        label, raw = self.labels[key], self.images[key]
+        try:
+            img = Image.open(io.BytesIO(raw)).convert("RGB")
+            img.thumbnail((270, 320))
+            label.photo = ImageTk.PhotoImage(img)
+            label.config(image=label.photo, text="")
+        except Exception:
+            label.photo = None
+            label.config(image="", text=empty)
+
+    def enlarge(self, key):
+        if not self.images.get(key):
+            return
+        top = tk.Toplevel(self.win)
+        img = Image.open(io.BytesIO(self.images[key])).convert("RGB")
+        scale = min(1100 / img.width, 800 / img.height)
+        img = img.resize((int(img.width * scale), int(img.height * scale)))
+        label = tk.Label(top)
+        label.photo = ImageTk.PhotoImage(img)
+        label.config(image=label.photo)
+        label.pack()
+
+    def retry(self):
+        self.cache.pop(self.idx, None)
+        self.show(self.idx)
+
+    def decide(self, decision):
+        data = self.cache.get(self.idx)
+        if data is None:
+            return
+        if decision == "SAME PERSON" and not (data["hms"].get("photo") and data["masar"].get("photo")):
+            messagebox.showwarning("Missing Photo", "Both photos are needed to confirm a match.", parent=self.win)
+            return
+        is_new = not os.path.isfile(PIC_RESULTS_CSV)
+        try:
+            with open(PIC_RESULTS_CSV, "a", newline="", encoding="utf-8-sig") as f:
+                writer = csv.writer(f)
+                if is_new:
+                    writer.writerow(["Time", "CNIC", "Passport", "Decision"])
+                writer.writerow([datetime.now().isoformat(timespec="seconds"), self.records[self.idx]["cnic"],
+                                 data["passport"], decision])
+        except PermissionError:
+            messagebox.showwarning("File Open", "Close picture_verification.csv and try again.", parent=self.win)
+            return
+        self.show(self.idx + 1)
+
+    def receive(self, idx, rec, data):
+        if not self.win.winfo_exists() or idx >= len(self.records) or self.records[idx] is not rec:
+            return
+        self.cache[idx] = data
+        if idx == self.idx:
+            self.show(idx)
+
+
+def pic_process_request(self, context):
+    request = getattr(self, "picture_request", None)
+    if not request:
+        return
+    self.picture_request = None
+    window, idx, rec = request
+    data = {"hms": {}, "masar": {}, "passport": rec.get("csv_pp", "")}
+    try:
+        data["hms"] = pic_fetch_hms(self, context, rec["cnic"])
+        data["passport"] = data["hms"]["passport"] or data["passport"]
+    except Exception as err:
+        data["hms"] = {"error": f"HMS error: {str(err).splitlines()[0][:150]}"}
+    try:
+        data["masar"] = pic_fetch_masar(context, data["passport"])
+    except Exception as err:
+        data["masar"] = {"error": f"Masar error: {str(err).splitlines()[0][:150]}"}
+    self.root.after(0, lambda: window.receive(idx, rec, data))
+
+
+_pic_original_sync = LiveMasarHmsVerifierApp._check_and_sync_saved_hms_edit
+_pic_original_build = LiveMasarHmsVerifierApp._build_ui
+
+
+def pic_sync_and_serve(self, context, hms_page):
+    _pic_original_sync(self, context, hms_page)
+    pic_process_request(self, context)
+
+
+def pic_build_ui(self):
+    _pic_original_build(self)
+    tk.Button(self.open_btn.master, text="🖼 Picture Verification", command=lambda: PictureVerificationWindow(self),
+              bg="#be185d", fg="white", font=("Segoe UI", 8, "bold"), relief="flat", padx=9, pady=3
+              ).pack(side="left", padx=2)
+
+
+LiveMasarHmsVerifierApp._check_and_sync_saved_hms_edit = pic_sync_and_serve
+LiveMasarHmsVerifierApp._build_ui = pic_build_ui
+
+
+# === PAUSE BACKGROUND JOBS + OPEN RECORD ON MASAR ===
+def masar_open_record(context, passport):
+    page = next((p for p in context.pages if not p.is_closed() and "masar.nusuk.sa" in p.url), None)
+    if page is None:
+        raise RuntimeError("Masar tab is not open")
+    page.bring_to_front()
+    pic_back_to_list(page)
+    if passport not in masar_lookup(page, passport):
+        raise RuntimeError(f"Passport {passport} not found on Masar")
+    global MASAR_LIST_PATH
+    MASAR_LIST_PATH = page.url.split("?")[0]
+    row = page.locator("table tbody tr", has_text=passport).first
+    row.wait_for(timeout=10000)
+    dots = row.locator("i.pi-ellipsis-h, i.pi-ellipsis-v")
+    if not dots.count():  # the button right after the View eye
+        eye = row.locator("i.pi-eye")
+        if not eye.count():
+            eye = page.locator("i.pi-eye:visible")
+        dots = eye.first.locator("xpath=following::button[1]")
+    dots.first.click(timeout=10000)
+    page.locator(":text-is('Edit'):visible").last.click(timeout=10000)
+    page.wait_for_timeout(1500)
+
+
+_job_original_edit = LiveMasarHmsVerifierApp._trigger_edit_on_masar
+_job_original_next = LiveMasarHmsVerifierApp._find_next_unfetched_mismatch_idx
+_job_original_audit = LiveMasarHmsVerifierApp._process_admin_audit_step
+_job_original_serve = LiveMasarHmsVerifierApp._check_and_sync_saved_hms_edit
+
+
+def job_edit_on_masar(self):
+    _job_original_edit(self)  # keeps copying the passport to the clipboard
+    if not self.records or not self.chrome_connected.is_set():
+        return
+    rec = self.records[self.current_index]
+    passport = next((clean_passport(v) for v in (rec["masar_pp"], self.edit_passport_var.get(),
+                                                 rec["hms_pp"], rec.get("csv_pp", ""))
+                     if v not in ("", "-", "NOT IN MASAR LIVE", None)), "")
+    if passport:
+        self.masar_open_request = passport
+        self._set_status(f"Opening {passport} on Masar...")
+
+
+def job_serve(self, context, hms_page):
+    passport = getattr(self, "masar_open_request", None)
+    if passport:
+        self.masar_open_request = None
+        try:
+            masar_open_record(context, passport)
+            self._set_status(f"Opened {passport} on Masar. Background jobs wait until you leave that record.")
+        except Exception as err:
+            self._set_status(f"Could not open on Masar: {str(err).splitlines()[0][:90]}")
+    # a record left open on Masar must not be navigated away by background jobs
+    self.masar_busy = any(masar_away(p) for p in context.pages
+                          if not p.is_closed() and "masar.nusuk.sa" in p.url)
+    _job_original_serve(self, context, hms_page)
+
+
+def job_paused(self):
+    return getattr(self, "pictures_open", 0) > 0 or getattr(self, "masar_busy", False)
+
+
+def job_next(self):
+    return None if job_paused(self) else _job_original_next(self)
+
+
+def job_audit(self, context):
+    return False if job_paused(self) else _job_original_audit(self, context)
+
+
+LiveMasarHmsVerifierApp._trigger_edit_on_masar = job_edit_on_masar
+LiveMasarHmsVerifierApp._check_and_sync_saved_hms_edit = job_serve
+LiveMasarHmsVerifierApp._find_next_unfetched_mismatch_idx = job_next
+LiveMasarHmsVerifierApp._process_admin_audit_step = job_audit
+
+
+# === KEEP THE BOTTOM STATUS LINE VISIBLE ON SMALL SCREENS ===
+_footer_original_build = LiveMasarHmsVerifierApp._build_ui
+
+
+def footer_build_ui(self):
+    _footer_original_build(self)
+    # pack the footer before the main panes so it gets its space first
+    self.status_lbl.master.pack_configure(side="bottom", before=self.paned)
+
+
+LiveMasarHmsVerifierApp._build_ui = footer_build_ui
+
+
+# === FALLBACK: HMS passport wrong, but scan / CSV passport exists on Masar ===
+_pp_original_eval = LiveMasarHmsVerifierApp._evaluate_record_against_masar
+_pp_original_mrz = LiveMasarHmsVerifierApp._run_mrz_for_index
+
+
+def pp_evaluate(self, rec):
+    _pp_original_eval(self, rec)
+    if not rec.get("hms_fetched") or "NOT IN MASAR" not in rec["status"]:
+        return
+    for source, value in (("SCAN", rec.get("mrz_pp")), ("CSV", rec.get("csv_pp"))):
+        passport = clean_passport(value or "")
+        entry = self.by_passport.get(passport) if passport else None
+        if not entry:
+            continue
+        rec["masar_name"] = strip_trailing_group_ref(entry["name"])[0] or "-"
+        rec["masar_pp"] = passport
+        rec["masar_mofa"] = entry["mofa"] or "-"
+        rec["masar_visa_status"] = entry.get("visa_status") or "-"
+        rec["tag"] = "MISMATCH"
+        rec["status"] = f"ERROR: HMS PP {rec['hms_pp'] or 'MISSING'} WRONG - MASAR HAS {passport} ({source})"
+        return
+
+
+def pp_mrz(self, idx, notify_if_current=False):
+    _pp_original_mrz(self, idx, notify_if_current=notify_if_current)
+    if not 0 <= idx < len(self.records):
+        return
+    rec = self.records[idx]
+
+    def recheck(tries=30):  # the scan is read in the background
+        if not rec.get("mrz_parsed"):
+            if tries:
+                self.root.after(1000, lambda: recheck(tries - 1))
+            return
+        if "NOT IN MASAR" in rec["status"] and idx < len(self.records) and self.records[idx] is rec:
+            pp_evaluate(self, rec)
+            self._recalc_counts()
+            self._update_single_tree_row(idx)
+
+    self.root.after(1000, recheck)
+
+
+LiveMasarHmsVerifierApp._evaluate_record_against_masar = pp_evaluate
+LiveMasarHmsVerifierApp._run_mrz_for_index = pp_mrz
+
+
+# === RETRY MASAR SEARCH AND RECHECK "NOT IN MASAR" RECORDS ===
+_lookup_once = masar_lookup
+
+
+def masar_lookup(page, passport):
+    """Search; on a stuck page or empty result, reload the Pilgrims List and search once more."""
+    try:
+        found = _lookup_once(page, passport)
+        if found:
+            return found
+    except Exception as err:
+        if "login" in str(err).lower() or "refused" in str(err).lower():
+            raise  # retrying will not help
+    page.reload(wait_until="domcontentloaded")  # closes stuck pop-ups and old filters
+    page.locator("th", has_text=re.compile("passport number", re.I)).first.wait_for(timeout=30000)
+    page.wait_for_timeout(1000)
+    return _lookup_once(page, passport)
+
+
+def rc_needed(rec):
+    return "NOT IN MASAR" in rec["status"] or "LIVE CHECK FAILED" in rec["status"]
+
+
+def rc_check(self, context, idx):
+    rec = self.records[idx]
+    rec["live_checked"] = True
+    page = next((p for p in context.pages if not p.is_closed() and "masar.nusuk.sa" in p.url), None)
+    candidates = dict.fromkeys(clean_passport(v) for v in (rec["hms_pp"], rec.get("mrz_pp"), rec.get("csv_pp"))
+                               if v and v != "-")
+    if page is None or not candidates:
+        return
+    self._set_status(f"Rechecking #{rec['idx']} on Masar...")
+    try:
+        pic_back_to_list(page)
+        for passport in candidates:
+            found = masar_lookup(page, passport)
+            if found:
+                self.by_passport.update(found)
+                break
+        self._evaluate_record_against_masar(rec)  # found + same name = error removed
+        self._set_status(f"Rechecked #{rec['idx']}: {rec['status']}")
+    except Exception as err:
+        self._set_status(f"Recheck #{rec['idx']} failed: {str(err).splitlines()[0][:90]}")
+    self._recalc_counts()
+    self._update_single_tree_row(idx)
+
+
+_rc_original_serve = LiveMasarHmsVerifierApp._check_and_sync_saved_hms_edit
+_rc_original_queue = LiveMasarHmsVerifierApp._queue_hms_check_if_mismatch
+
+
+def rc_serve(self, context, hms_page):
+    _rc_original_serve(self, context, hms_page)
+    if job_paused(self) or not self.records or not self.by_passport:
+        return
+    idx = getattr(self, "masar_recheck_idx", None)
+    if idx is not None:  # the record the user just clicked
+        self.masar_recheck_idx = None
+    elif (self.bg_prefetch_enabled.get() and not self.admin_audit_active
+          and self.priority_inspect_idx is None and time.time() - getattr(self, "rc_last", 0) > 4):
+        idx = next((i for i, r in enumerate(self.records)
+                    if r.get("hms_fetched") and not r.get("live_checked") and rc_needed(r)), None)
+    if idx is not None and idx < len(self.records):
+        rc_check(self, context, idx)
+        self.rc_last = time.time()
+
+
+def rc_queue(self, idx):
+    _rc_original_queue(self, idx)
+    if 0 <= idx < len(self.records) and self.records[idx].get("hms_fetched") and rc_needed(self.records[idx]):
+        self.masar_recheck_idx = idx
+
+
+LiveMasarHmsVerifierApp._check_and_sync_saved_hms_edit = rc_serve
+LiveMasarHmsVerifierApp._queue_hms_check_if_mismatch = rc_queue
 
 
 if __name__ == "__main__":
